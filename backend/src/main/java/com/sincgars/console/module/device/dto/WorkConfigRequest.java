@@ -1,0 +1,52 @@
+package com.sincgars.console.module.device.dto;
+
+import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
+import lombok.Data;
+
+/**
+ * 工作配置更新请求。
+ */
+@Data
+@Schema(description = "工作配置更新请求")
+public class WorkConfigRequest {
+
+    @Schema(description = "波形", example = "SINCGARS", requiredMode = Schema.RequiredMode.REQUIRED)
+    @NotBlank(message = "波形不能为空")
+    @Size(max = 16, message = "波形长度不能超过 16")
+    private String waveform;
+
+    @Schema(description = "报文模式：voice 话音 / data 数据", example = "voice", requiredMode = Schema.RequiredMode.REQUIRED)
+    @NotBlank(message = "报文模式不能为空")
+    @Pattern(regexp = "voice|data", message = "报文模式只能是 voice 或 data")
+    private String messageMode;
+
+    @Schema(description = "传输速率（bps）", example = "16000")
+    @Min(value = 0, message = "速率不能为负数")
+    @Max(value = 100000000, message = "速率超出合理范围")
+    private Integer rateBps;
+
+    @Schema(description = "电台版本", example = "V1.2.3")
+    @Size(max = 16, message = "电台版本长度不能超过 16")
+    private String radioVersion;
+
+    @Schema(description = "FSK 频偏（kHz），范围 0-100", example = "25")
+    @Min(value = 0, message = "FSK 频偏不能为负数")
+    @Max(value = 100, message = "FSK 频偏不能超过 100")
+    private Integer fskDeviationKhz;
+
+    @Schema(description = "入网模式", example = "auto")
+    @Size(max = 16, message = "入网模式长度不能超过 16")
+    private String joinMode;
+
+    @Schema(description = "信道号，范围 1-6", example = "1", requiredMode = Schema.RequiredMode.REQUIRED)
+    @NotNull(message = "信道不能为空")
+    @Min(value = 1, message = "信道范围应为 1-6")
+    @Max(value = 6, message = "信道范围应为 1-6")
+    private Integer channel;
+}

@@ -1,0 +1,11 @@
+{
+  "apiBaseUrl": "http://127.0.0.1:8080",
+  "apiKey": "",
+  "apiTimeout": 8000,
+  "socketIp": "127.0.0.1",
+  "mapAddressIp": "127.0.0.1",
+  "baseUrlWs": "ws://127.0.0.1:8080",
+  "socketPort": "8080",
+  "isShowCWideDots": false,
+  "timeout": 5000
+}

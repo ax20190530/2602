@@ -1,0 +1,61 @@
+.map-icon {
+  height: 40px;
+  width: 40px;
+  cursor: pointer;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  position: absolute;
+  right: -2px;
+}
+.map-icon:hover {
+  background: var(--bg-color);
+}
+.ol-popup {
+  background-color: var(--bg-color);
+  border: 0px;
+}
+.open-layers {
+  .layer-switcher {
+    top: 96px;
+    right: 10px;
+
+    .panel {
+      color: var(--text-main);
+      border-color: var(--border-color);
+      background-color: var(--bg-color);
+      border: 0;
+      opacity: 0.9;
+    }
+  }
+
+  .layer-switcher.shown.layer-switcher-activation-mode-click > button {
+    background-color: var(--bg-color);
+    color: var(--text-main);
+    border-color: var(--border-color);
+  }
+
+  .ol-control button:hover,
+  .ol-control button:focus {
+    outline: 0;
+  }
+
+  .layer-switcher button {
+    background-color: var(--bg-color);
+
+    &:hover,
+    &:focus {
+      background-color: var(--bg-color);
+    }
+  }
+
+  .ol-control .ol-zoom-in,
+  .ol-control .ol-zoom-out {
+    display: none;
+    width: 30px;
+    height: 30px;
+    background-color: var(--bg-color);
+    color: var(--text-main);
+    opacity: 0.9;
+  }
+}

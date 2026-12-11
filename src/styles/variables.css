@@ -1,0 +1,174 @@
+/* ============================================================
+   SINCGARS 电台软件系统 · 指挥终端主题令牌
+   所有页面 / 组件 / 交互元素统一引用本文件的 CSS 变量。
+   ============================================================ */
+
+:root {
+  color-scheme: light;
+
+  /* ---------- 底色与层次 ---------- */
+  --bg-color: #dde8f2;
+  --bg-main: var(--bg-color);
+  --bg-grid: rgba(13, 111, 150, 0.06);
+  --panel-bg: #e9f1f8;
+  --card-bg-color: #ffffff;
+  --panel-header-bg: linear-gradient(180deg, #d9e7f3 0%, #c2d8e9 100%);
+  --panel-header-text: #05161f;
+  --panel-header-line: #a9c2d6;
+
+  /* ---------- 品牌与状态色 ---------- */
+  --brand-color: #0d6f96;
+  --brand-strong: #08536f;
+  --brand-soft: rgba(13, 111, 150, 0.1);
+  --brand-glow: rgba(13, 111, 150, 0.22);
+  --status-success: #2f8f63;
+  --status-warning: #b47a17;
+  --status-danger: #c14a3d;
+  --status-info: var(--brand-color);
+
+  /* ---------- 文字 ---------- */
+  --text-main: #04080c;
+  --text-sub: #16232e;
+  --text-muted: #3a4b59;
+  --text-on-brand: #f2fbff;
+  /* 标题发光：浅色下用极淡的品牌色光晕，避免黑色文字发虚 */
+  --title-glow: 0 0 10px rgba(13, 111, 150, 0.22);
+
+  /* ---------- 描边 / 输入 / 表格 ---------- */
+  --border-color: #9fb9ce;
+  --border-soft: #d2e0ec;
+  --input-bg: #ffffff;
+  --table-header-bg: #dbe9f5;
+  --table-row-bg: #ffffff;
+  --table-stripe-bg: #f2f7fb;
+
+  /* ---------- 顶栏（指挥终端深色标识条） ---------- */
+  --topbar-bg: linear-gradient(180deg, #0a527a 0%, #063450 100%);
+  --topbar-text: #e8f6ff;
+  --topbar-muted: #a9cde2;
+  --topbar-line: rgba(170, 220, 245, 0.28);
+  --topbar-hover: #a5e2f7;
+  /* 顶栏为深色底，标题用浅色光晕 */
+  --topbar-title-glow: 0 0 12px rgba(165, 226, 247, 0.4);
+
+  /* ---------- 几何与阴影 ---------- */
+  --radius: 3px;
+  --radius-sm: 2px;
+  --shadow-panel: 0 10px 24px -14px rgba(9, 42, 66, 0.32), 0 1px 0 rgba(255, 255, 255, 0.65) inset;
+
+  /* ---------- 等宽读数（终端数据感） ---------- */
+  --font-mono: 'Consolas', 'JetBrains Mono', 'SFMono-Regular', 'Courier New', monospace;
+}
+
+.dark-theme {
+  color-scheme: dark;
+
+  --bg-color: #070f16;
+  --bg-main: var(--bg-color);
+  --bg-grid: rgba(90, 175, 215, 0.05);
+  --panel-bg: #0e1b26;
+  --card-bg-color: #0b1721;
+  --panel-header-bg: linear-gradient(180deg, #11293b 0%, #0a1d2b 100%);
+  --panel-header-text: #9befff;
+  --panel-header-line: #23415a;
+
+  --brand-color: #35a3cc;
+  --brand-strong: #4db8dd;
+  --brand-soft: rgba(53, 163, 204, 0.16);
+  --brand-glow: rgba(53, 163, 204, 0.32);
+  --status-success: #4fbd8b;
+  --status-warning: #d8a94f;
+  --status-danger: #e5766a;
+  --status-info: var(--brand-color);
+
+  /* ---------- 文字：战术暗色下的荧光青终端字 ---------- */
+  --text-main: #5ee7ff;
+  --text-sub: #4cc6e6;
+  --text-muted: #3a8ba3;
+  --text-on-brand: #04121b;
+  /* 标题发光：近处实心辉光 + 中景扩散 + 远景氛围 */
+  --title-glow:
+    0 0 4px rgba(94, 231, 255, 0.6),
+    0 0 14px rgba(94, 231, 255, 0.38),
+    0 0 30px rgba(94, 231, 255, 0.18);
+
+  --border-color: #23415a;
+  --border-soft: #17303f;
+  --input-bg: #08141d;
+  --table-header-bg: #10283a;
+  --table-row-bg: transparent;
+  --table-stripe-bg: rgba(120, 190, 225, 0.05);
+
+  --topbar-bg: linear-gradient(180deg, #081722 0%, #050f17 100%);
+  --topbar-text: #c9f7ff;
+  --topbar-muted: #7db6c9;
+  --topbar-line: rgba(94, 231, 255, 0.16);
+  --topbar-hover: #7ceaff;
+  --topbar-title-glow:
+    0 0 6px rgba(94, 231, 255, 0.6),
+    0 0 18px rgba(94, 231, 255, 0.34);
+
+  --shadow-panel: 0 8px 22px rgba(0, 0, 0, 0.45);
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-main);
+  color: var(--text-main);
+  font-family: sans-serif;
+}
+
+/* ================= 面板基础（所有模块统一外观） ================= */
+.panel {
+  background: var(--card-bg-color);
+  border: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius);
+  overflow: hidden;
+  box-shadow: var(--shadow-panel);
+}
+
+.panel-header {
+  position: relative;
+  height: 36px;
+  background: var(--panel-header-bg);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0 15px;
+  font-weight: bold;
+  border-bottom: 1px solid var(--panel-header-line);
+  color: var(--panel-header-text);
+  flex-shrink: 0;
+  letter-spacing: 0.04em;
+  /* 系统标题发光：浅色为淡光晕，暗色为荧光青辉光 */
+  text-shadow: var(--title-glow);
+}
+
+/* 标题左侧信号条，强化指挥终端识别度 */
+.panel-header::before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+  background: var(--brand-color);
+  content: '';
+}
+
+/* ================= 通用微元素 ================= */
+.sincgars-eyebrow {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.sincgars-readout {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}

@@ -1,0 +1,765 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>顶部栏模板 · 指挥终端身份条</title>
+<!--
+  指挥终端顶栏 · 可复用模板（零依赖，单文件）
+  --------------------------------------------------------------
+  两层结构：
+    1) tn-bar        50px 深色身份条：品牌标识 + 右侧动作区
+    2) tn-meta-bar   30px 实时读数条：通信状态徽标 + 指标读数 + 北京时间
+
+  改造三处即可换皮：
+    1) 换色：改 .tn-page 与 .tn-page.is-dark 里的 --tn-* 令牌
+    2) 换文案：品牌标题/副标题、动作名称、值班员、读数项
+    3) 接数据：搜索 “接入点”，接入主题切换、告警数据与实时状态
+
+  类名统一 tn- 前缀，避免与宿主项目样式冲突。
+  设计细则见同目录《顶部栏设计规范.md》。
+-->
+<style>
+/* ============================================================
+   0. 最小重置
+   ============================================================ */
+body { margin: 0; }
+.tn-page,
+.tn-page *,
+.tn-page *::before,
+.tn-page *::after { box-sizing: border-box; }
+.tn-page button { font-family: inherit; }
+
+/* ============================================================
+   1. 主题令牌
+   注意：顶栏在亮/暗两种主题下都是深色底，主题只改变深浅与字色
+   ============================================================ */
+.tn-page {
+    --tn-bg: #dde8f2;
+    --tn-panel: #e9f1f8;
+    --tn-card: #ffffff;
+    --tn-border: #9fb9ce;
+    --tn-border-soft: #d2e0ec;
+    --tn-input: #ffffff;
+
+    --tn-brand: #0d6f96;
+    --tn-brand-strong: #08536f;
+    --tn-brand-glow: rgba(13, 111, 150, 0.22);
+    --tn-on-brand: #f2fbff;
+
+    --tn-text: #04080c;
+    --tn-text-sub: #16232e;
+    --tn-text-muted: #3a4b59;
+
+    --tn-success: #2f8f63;
+    --tn-warning: #b47a17;
+    --tn-danger: #c14a3d;
+
+    /* 顶栏（始终深底） */
+    --tn-topbar-bg: linear-gradient(180deg, #0a527a 0%, #063450 100%);
+    --tn-topbar-text: #e8f6ff;
+    --tn-topbar-muted: #a9cde2;
+    --tn-topbar-line: rgba(170, 220, 245, 0.28);
+    --tn-topbar-hover: #a5e2f7;
+    --tn-topbar-glow: 0 0 12px rgba(165, 226, 247, 0.4);
+
+    /* 退出登录：固定琥珀色，不随主题变（依赖深底） */
+    --tn-logout: #e0a95e;
+    --tn-logout-hover: #ff8f7a;
+
+    --tn-radius: 3px;
+    --tn-radius-sm: 2px;
+    --tn-mono: 'Consolas', 'JetBrains Mono', 'SFMono-Regular', 'Courier New', monospace;
+
+    display: flex;
+    min-height: 100vh;
+    flex-direction: column;
+    background: var(--tn-bg);
+    color: var(--tn-text);
+    font-family: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+}
+
+.tn-page.is-dark {
+    --tn-bg: #070f16;
+    --tn-panel: #0e1b26;
+    --tn-card: #0b1721;
+    --tn-border: #23415a;
+    --tn-border-soft: #17303f;
+    --tn-input: #08141d;
+
+    --tn-brand: #35a3cc;
+    --tn-brand-strong: #4db8dd;
+    --tn-brand-glow: rgba(53, 163, 204, 0.32);
+    --tn-on-brand: #04121b;
+
+    --tn-text: #5ee7ff;
+    --tn-text-sub: #4cc6e6;
+    --tn-text-muted: #3a8ba3;
+
+    --tn-success: #4fbd8b;
+    --tn-warning: #d8a94f;
+    --tn-danger: #e5766a;
+
+    --tn-topbar-bg: linear-gradient(180deg, #081722 0%, #050f17 100%);
+    --tn-topbar-text: #c9f7ff;
+    --tn-topbar-muted: #7db6c9;
+    --tn-topbar-line: rgba(94, 231, 255, 0.16);
+    --tn-topbar-hover: #7ceaff;
+    --tn-topbar-glow: 0 0 6px rgba(94, 231, 255, 0.6), 0 0 18px rgba(94, 231, 255, 0.34);
+}
+
+/* ============================================================
+   2. 第一层：身份条
+   ============================================================ */
+.tn-bar {
+    display: flex;
+    height: 50px;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 20px;
+    border-bottom: 1px solid var(--tn-topbar-line);
+    background: var(--tn-topbar-bg);
+    color: var(--tn-topbar-text);
+}
+
+/* 品牌区 */
+.tn-brand {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: 10px;
+}
+
+.tn-mark {
+    width: 4px;
+    height: 20px;
+    flex: none;
+    border-radius: 1px;
+    background: var(--tn-brand);
+    box-shadow: 0 0 10px var(--tn-brand-glow);
+}
+
+.tn-title {
+    color: var(--tn-topbar-text);
+    font-size: 1.02rem;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    white-space: nowrap;
+    text-shadow: var(--tn-topbar-glow);
+}
+
+.tn-sub {
+    padding-left: 10px;
+    border-left: 1px solid var(--tn-topbar-line);
+    color: var(--tn-topbar-muted);
+    font-family: var(--tn-mono);
+    font-size: 9px;
+    letter-spacing: 0.2em;
+    white-space: nowrap;
+}
+
+/* 右侧动作区 */
+.tn-actions {
+    display: flex;
+    align-items: center;
+    gap: 15px;
+    color: var(--tn-topbar-muted);
+    font-size: 0.88rem;
+}
+
+.tn-action {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    cursor: pointer;
+    font-size: inherit;
+    white-space: nowrap;
+    transition: color 0.16s ease;
+}
+
+.tn-action:hover,
+.tn-action:focus-visible { color: var(--tn-topbar-hover); outline: none; }
+
+.tn-icon {
+    width: 1.05em;
+    height: 1.05em;
+    flex: none;
+}
+
+.tn-sep {
+    color: var(--tn-topbar-line);
+    user-select: none;
+}
+
+/* 铃铛 + 角标：相对定位容器，不参与布局计算 */
+.tn-bell {
+    position: relative;
+    display: flex;
+    align-items: center;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--tn-warning);
+    cursor: pointer;
+    transition: transform 0.2s ease;
+}
+
+.tn-bell:hover { transform: scale(1.1); }
+.tn-bell:hover .tn-badge { transform: scale(0.92); }
+.tn-bell:focus-visible { outline: 1px solid var(--tn-topbar-hover); outline-offset: 3px; }
+
+.tn-bell-icon { width: 20px; height: 20px; }
+
+.tn-badge {
+    position: absolute;
+    top: -7px;
+    right: -9px;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 8px;
+    background: var(--tn-danger);
+    color: #fff;
+    font-family: var(--tn-mono);
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 16px;
+    text-align: center;
+    transition: transform 0.2s ease;
+}
+
+/* 值班员 */
+.tn-user {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--tn-topbar-text);
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.tn-user .tn-icon { color: var(--tn-brand); }
+
+.tn-user-name {
+    font-size: 0.85rem;
+    letter-spacing: 0.02em;
+}
+
+/* 退出登录 */
+.tn-logout {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--tn-logout);
+    cursor: pointer;
+    font-size: inherit;
+    white-space: nowrap;
+    transition: color 0.16s ease;
+}
+
+.tn-logout:hover,
+.tn-logout:focus-visible { color: var(--tn-logout-hover); outline: none; }
+
+/* ============================================================
+   3. 第二层：实时读数条
+   ============================================================ */
+.tn-meta-bar {
+    display: flex;
+    height: 30px;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 20px;
+    border-bottom: 1px solid var(--tn-border);
+    background: var(--tn-panel);
+    color: var(--tn-text-sub);
+    font-size: 0.73rem;
+}
+
+.tn-meta-left {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: 14px;
+}
+
+.tn-meta-right {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    font-family: var(--tn-mono);
+    font-variant-numeric: tabular-nums;
+}
+
+/* 通信状态徽标 */
+.tn-status {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border: 1px solid var(--tn-border);
+    border-radius: var(--tn-radius);
+    background: var(--tn-input);
+    color: var(--tn-text-sub);
+    cursor: pointer;
+    font-family: inherit;
+    font-size: inherit;
+    transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+
+.tn-status:focus-visible { outline: 1px solid var(--tn-brand); outline-offset: 1px; }
+
+.tn-status .tn-dot {
+    width: 6px;
+    height: 6px;
+    margin-right: 5px;
+    border-radius: 50%;
+    background: var(--tn-success);
+}
+
+.tn-status.is-talking {
+    border-color: var(--tn-danger);
+    background: rgba(193, 74, 61, 0.12);
+    color: var(--tn-danger);
+}
+
+.tn-status.is-talking .tn-dot {
+    background: var(--tn-danger);
+    animation: tn-badge-pulse 1s ease-in-out infinite;
+}
+
+.tn-status.is-receiving {
+    border-color: var(--tn-success);
+    background: rgba(47, 143, 99, 0.14);
+    color: var(--tn-success);
+}
+
+.tn-status.is-receiving .tn-dot {
+    background: var(--tn-success);
+    animation: tn-badge-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes tn-badge-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.35; }
+}
+
+/* 读数项：标签 + 数值 */
+.tn-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--tn-text-muted);
+    white-space: nowrap;
+}
+
+.tn-meta strong {
+    color: var(--tn-brand);
+    font-family: var(--tn-mono);
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+}
+
+/* 语义着色：话音=绿、数据=品牌色、异常=红 */
+.tn-meta strong.is-voice { color: var(--tn-success); }
+.tn-meta strong.is-data { color: var(--tn-brand); }
+.tn-meta strong.is-error { color: var(--tn-danger); }
+
+.tn-clock {
+    color: var(--tn-brand);
+    font-size: 0.8rem;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+/* ============================================================
+   4. 铃铛弹层：系统状态与告警
+   ============================================================ */
+.tn-pop {
+    position: absolute;
+    top: 54px;
+    right: 16px;
+    z-index: 30;
+    width: 340px;
+    border: 1px solid var(--tn-border);
+    border-radius: var(--tn-radius);
+    background: var(--tn-card);
+    box-shadow: 0 14px 30px -16px rgba(9, 42, 66, 0.45);
+}
+
+.tn-pop[hidden] { display: none; }
+
+.tn-pop-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--tn-border);
+    color: var(--tn-text-sub);
+    font-size: 0.78rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+}
+
+.tn-pop-clear {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--tn-brand);
+    cursor: pointer;
+    font-size: 0.72rem;
+}
+
+.tn-pop-clear:hover { color: var(--tn-brand-strong); }
+
+.tn-pop-list {
+    max-height: 220px;
+    margin: 0;
+    padding: 0;
+    overflow: auto;
+    list-style: none;
+}
+
+.tn-pop-item {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--tn-border-soft);
+    font-size: 0.74rem;
+}
+
+.tn-pop-item:last-child { border-bottom: 0; }
+
+.tn-pop-time {
+    flex: none;
+    color: var(--tn-text-muted);
+    font-family: var(--tn-mono);
+    font-size: 0.7rem;
+}
+
+.tn-tag {
+    flex: none;
+    padding: 1px 6px;
+    border: 1px solid currentColor;
+    border-radius: var(--tn-radius-sm);
+    font-family: var(--tn-mono);
+    font-size: 0.62rem;
+    letter-spacing: 0.06em;
+}
+
+.tn-tag.is-warn { color: var(--tn-warning); }
+.tn-tag.is-error { color: var(--tn-danger); }
+.tn-tag.is-info { color: var(--tn-brand); }
+
+.tn-pop-msg {
+    min-width: 0;
+    color: var(--tn-text-sub);
+    line-height: 1.5;
+}
+
+/* ============================================================
+   5. 演示内容区（接入项目后可删）
+   ============================================================ */
+.tn-demo {
+    flex: 1;
+    padding: 20px;
+}
+
+.tn-demo-panel {
+    padding: 14px 16px;
+    border: 1px solid var(--tn-border);
+    border-radius: var(--tn-radius);
+    background: var(--tn-card);
+    color: var(--tn-text-muted);
+    font-size: 0.8rem;
+    line-height: 1.9;
+}
+
+.tn-demo-panel strong { color: var(--tn-text-sub); }
+
+/* ============================================================
+   6. 响应式：顶栏只做“隐藏次要项”，不做换行
+   ============================================================ */
+@media (max-width: 1200px) {
+    .tn-sub { display: none; }
+}
+
+@media (max-width: 1024px) {
+    .tn-actions { gap: 12px; }
+    .tn-hide-md { display: none; }
+    .tn-meta-right { gap: 14px; }
+}
+
+@media (max-width: 880px) {
+    .tn-bar,
+    .tn-meta-bar { padding: 0 12px; }
+    .tn-hide-sm { display: none; }
+    .tn-action .tn-label { display: none; }
+    .tn-pop { right: 8px; left: 8px; width: auto; }
+}
+
+@media (max-width: 720px) {
+    .tn-bar,
+    .tn-meta-bar { padding: 0 10px; }
+    .tn-hide-xs { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .tn-status .tn-dot,
+    .tn-bell,
+    .tn-badge { animation: none !important; transition: none !important; }
+}
+</style>
+</head>
+<body>
+
+<div class="tn-page" id="tnPage">
+
+    <!-- ========================= 第一层：身份条 ========================= -->
+    <header class="tn-bar">
+        <div class="tn-brand">
+            <span class="tn-mark" aria-hidden="true"></span>
+            <span class="tn-title">SINCGARS 电台软件系统</span>
+            <span class="tn-sub">COMMAND TERMINAL</span>
+        </div>
+
+        <nav class="tn-actions" aria-label="系统操作">
+            <button type="button" class="tn-bell" id="tnBell" aria-expanded="false"
+                aria-controls="tnPop" aria-label="系统状态与告警">
+                <svg class="tn-bell-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                    stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M18 9a6 6 0 1 0-12 0c0 5-2 6-2 6h16s-2-1-2-6" />
+                    <path d="M10.3 19a2 2 0 0 0 3.4 0" />
+                </svg>
+                <span class="tn-badge" id="tnBadge">5</span>
+            </button>
+
+            <span class="tn-sep" aria-hidden="true">|</span>
+
+            <button type="button" class="tn-action" id="tnTheme" title="切换主题">
+                <svg class="tn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"
+                    stroke-linecap="round" aria-hidden="true">
+                    <rect x="1.6" y="2.6" width="12.8" height="8.4" rx="1" />
+                    <path d="M5.6 13.6h4.8" />
+                </svg>
+                <span class="tn-label" id="tnThemeLabel">战术暗色</span>
+            </button>
+
+            <span class="tn-sep" aria-hidden="true">|</span>
+
+            <button type="button" class="tn-action" title="统计信息">
+                <svg class="tn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"
+                    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M2.4 13.4V9.6M6.6 13.4V5.4M10.8 13.4V7.6M15 13.4V3" />
+                </svg>
+                <span class="tn-label">统计信息</span>
+            </button>
+
+            <span class="tn-sep" aria-hidden="true">|</span>
+
+            <button type="button" class="tn-action" title="系统管理">
+                <svg class="tn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"
+                    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="8" cy="8" r="2.2" />
+                    <path d="M8 1.6v1.4M8 13v1.4M1.6 8H3M13 8h1.4M3.5 3.5l1 1M11.5 11.5l1 1M12.5 3.5l-1 1M4.5 11.5l-1 1" />
+                </svg>
+                <span class="tn-label">系统管理</span>
+            </button>
+
+            <span class="tn-sep" aria-hidden="true">|</span>
+
+            <button type="button" class="tn-action tn-hide-sm" title="调试运维">
+                <svg class="tn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"
+                    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M10.6 2.2a3.4 3.4 0 0 0 4.1 4.1l-8.2 8.2-2.6.6.6-2.6z" />
+                    <path d="M9.2 4.6 11.4 6.8" />
+                </svg>
+                <span class="tn-label">调试运维</span>
+            </button>
+
+            <span class="tn-sep tn-hide-sm" aria-hidden="true">|</span>
+
+            <button type="button" class="tn-action tn-hide-md" title="接口自检">
+                <svg class="tn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"
+                    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M6.6 9.4 9.4 6.6" />
+                    <path d="M7.2 4.6 8.6 3.2a2.4 2.4 0 0 1 3.4 3.4L10.6 8" />
+                    <path d="M8.8 11.4 7.4 12.8a2.4 2.4 0 0 1-3.4-3.4L5.4 8" />
+                </svg>
+                <span class="tn-label">接口自检</span>
+            </button>
+
+            <span class="tn-sep tn-hide-md" aria-hidden="true">|</span>
+
+            <span class="tn-user" title="值班员 · 操作员">
+                <svg class="tn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
+                    stroke-linecap="round" aria-hidden="true">
+                    <circle cx="8" cy="5.4" r="2.6" />
+                    <path d="M2.9 13.4c.5-2.5 2.6-4 5.1-4s4.6 1.5 5.1 4" />
+                </svg>
+                <span class="tn-user-name">值班员</span>
+            </span>
+
+            <span class="tn-sep" aria-hidden="true">|</span>
+
+            <button type="button" class="tn-logout">退出登录</button>
+        </nav>
+    </header>
+
+    <!-- 铃铛弹层：系统状态与告警 -->
+    <div class="tn-pop" id="tnPop" hidden>
+        <div class="tn-pop-head">
+            <span>系统状态与告警</span>
+            <button type="button" class="tn-pop-clear" id="tnClear">清空日志</button>
+        </div>
+        <ul class="tn-pop-list" id="tnAlarmList">
+            <li class="tn-pop-item">
+                <span class="tn-pop-time">14:22:07</span>
+                <span class="tn-tag is-error">ERR_CRYPT</span>
+                <span class="tn-pop-msg">密钥同步失败，已自动回退至上一密钥集</span>
+            </li>
+            <li class="tn-pop-item">
+                <span class="tn-pop-time">14:18:41</span>
+                <span class="tn-tag is-warn">WRN_THERM</span>
+                <span class="tn-pop-msg">功放温度 68.4 ℃，接近告警阈值</span>
+            </li>
+            <li class="tn-pop-item">
+                <span class="tn-pop-time">13:56:12</span>
+                <span class="tn-tag is-info">INF_LINK</span>
+                <span class="tn-pop-msg">网络 ID 已切换为 12，链路重建完成</span>
+            </li>
+        </ul>
+    </div>
+
+    <!-- ========================= 第二层：实时读数条 ========================= -->
+    <div class="tn-meta-bar">
+        <div class="tn-meta-left">
+            <button type="button" class="tn-status" id="tnStatus" title="点击演示三种通信状态">
+                <span class="tn-dot" aria-hidden="true"></span>
+                <span id="tnStatusText">正常通信</span>
+            </button>
+        </div>
+
+        <div class="tn-meta-right">
+            <span class="tn-meta tn-hide-xs">📶 信道 <strong>CH-1</strong></span>
+            <span class="tn-meta tn-hide-sm">🔗 网络ID <strong>12</strong></span>
+            <span class="tn-meta tn-hide-sm">📨 报文类型 <strong class="is-data">数据</strong></span>
+            <span class="tn-meta tn-hide-md">🌡 温度 <strong>42.6 ℃</strong></span>
+            <span class="tn-meta tn-hide-md">📉 误帧率 <strong class="is-error">0.32%</strong></span>
+            <span class="tn-meta tn-hide-md">📍 GPS <strong>N39.90 E116.40</strong></span>
+            <span class="tn-clock">北京时间：<span id="tnClock">00:00:00</span></span>
+        </div>
+    </div>
+
+    <!-- 演示内容区：接入项目后可整体删除 -->
+    <main class="tn-demo">
+        <div class="tn-demo-panel">
+            <strong>顶部栏已就绪。</strong>本区域仅用于演示上下文，接入项目时删除即可。<br />
+            点击铃铛查看告警弹层；点击右下角状态徽标可在「正常通信 / 通话中 / 接听中」之间切换；点击「战术暗色 / 白昼模式」切换主题。
+        </div>
+    </main>
+</div>
+
+<script>
+(function () {
+    'use strict';
+
+    var page = document.getElementById('tnPage');
+    var bell = document.getElementById('tnBell');
+    var pop = document.getElementById('tnPop');
+    var badge = document.getElementById('tnBadge');
+    var list = document.getElementById('tnAlarmList');
+    var statusBtn = document.getElementById('tnStatus');
+    var statusText = document.getElementById('tnStatusText');
+
+    /* ---------------- 时钟 ---------------- */
+    function pad(n) { return String(n).padStart(2, '0'); }
+
+    function tick() {
+        var now = new Date();
+        document.getElementById('tnClock').textContent =
+            now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate()) + ' ' +
+            pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds());
+    }
+
+    /* ---------------- 主题 ---------------- */
+    function setTheme(dark) {
+        page.classList.toggle('is-dark', dark);
+        /* 与主项目一致：按钮显示“将要切换到的模式” */
+        document.getElementById('tnThemeLabel').textContent = dark ? '白昼模式' : '战术暗色';
+        document.getElementById('tnTheme').setAttribute('title', dark ? '切换为白昼模式' : '切换为战术暗色');
+        try { localStorage.setItem('tn-theme', dark ? 'dark' : 'light'); } catch (e) { /* 隐私模式忽略 */ }
+    }
+
+    /* ---------------- 告警弹层 ---------------- */
+    function setPop(open) {
+        pop.hidden = !open;
+        bell.setAttribute('aria-expanded', String(open));
+    }
+
+    function refreshBadge() {
+        var count = list.children.length;
+        badge.textContent = String(count);
+        badge.style.display = count ? '' : 'none';
+    }
+
+    /* ---------------- 通信状态演示：正常 / 通话中 / 接听中 ---------------- */
+    var STATUS = [
+        { cls: '', text: '正常通信' },
+        { cls: 'is-talking', text: '通话中' },
+        { cls: 'is-receiving', text: '接听中' }
+    ];
+    var statusIndex = 0;
+
+    function applyStatus(index) {
+        statusIndex = index % STATUS.length;
+        statusBtn.classList.remove('is-talking', 'is-receiving');
+        if (STATUS[statusIndex].cls) statusBtn.classList.add(STATUS[statusIndex].cls);
+        statusText.textContent = STATUS[statusIndex].text;
+    }
+
+    /* ---------------- 事件绑定 ---------------- */
+    bell.addEventListener('click', function (event) {
+        event.stopPropagation();
+        setPop(pop.hidden);
+    });
+
+    pop.addEventListener('click', function (event) { event.stopPropagation(); });
+
+    document.addEventListener('click', function () { setPop(false); });
+
+    document.addEventListener('keydown', function (event) {
+        if (event.key === 'Escape') setPop(false);
+    });
+
+    document.getElementById('tnClear').addEventListener('click', function () {
+        list.innerHTML = '';
+        refreshBadge();
+        setPop(false);
+    });
+
+    /* 接入点：主题切换（主项目为 useTheme().toggleTheme） */
+    document.getElementById('tnTheme').addEventListener('click', function () {
+        setTheme(!page.classList.contains('is-dark'));
+    });
+
+    statusBtn.addEventListener('click', function () { applyStatus(statusIndex + 1); });
+
+    /* ---------------- 初始化 ---------------- */
+    tick();
+    setInterval(tick, 1000);
+    refreshBadge();
+
+    var saved = null;
+    try { saved = localStorage.getItem('tn-theme'); } catch (e) { /* 忽略 */ }
+    setTheme(saved === 'dark');
+})();
+</script>
+</body>
+</html>
