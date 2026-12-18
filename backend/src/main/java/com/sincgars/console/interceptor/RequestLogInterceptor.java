@@ -3,8 +3,8 @@ package com.sincgars.console.interceptor;
 import com.sincgars.console.common.util.IpUtils;
 import com.sincgars.console.security.LoginUser;
 import com.sincgars.console.security.UserContext;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
+import javax.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -41,7 +41,7 @@ public class RequestLogInterceptor implements HandlerInterceptor {
     @Override
     public void afterCompletion(HttpServletRequest request, HttpServletResponse response, Object handler, Exception ex) {
         Object start = request.getAttribute(START_ATTR);
-        long cost = start instanceof Long startedAt ? System.currentTimeMillis() - startedAt : -1L;
+        long cost = start instanceof Long ? System.currentTimeMillis() - (Long) start : -1L;
         LoginUser user = UserContext.get();
         log.info("<-- {} {} status={} cost={}ms user={}", request.getMethod(), request.getRequestURI(),
                 response.getStatus(), cost, user == null ? "anonymous" : user.getUsername());

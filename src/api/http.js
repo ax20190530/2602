@@ -61,7 +61,8 @@ function createHttp() {
   })
 
   instance.interceptors.request.use((cfg) => {
-    if (cfg.data !== undefined && cfg.data !== null) {
+    const isFormData = typeof FormData !== 'undefined' && cfg.data instanceof FormData
+    if (cfg.data !== undefined && cfg.data !== null && !isFormData) {
       cfg.headers['Content-Type'] = 'application/json'
     }
     // 除登录接口外，所有请求自动附加 JWT

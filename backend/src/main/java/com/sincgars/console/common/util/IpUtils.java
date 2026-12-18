@@ -1,6 +1,6 @@
 package com.sincgars.console.common.util;
 
-import jakarta.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpServletRequest;
 import org.springframework.util.StringUtils;
 
 /**

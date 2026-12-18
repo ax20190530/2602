@@ -2,8 +2,8 @@ package com.sincgars.console.common.exception;
 
 import com.sincgars.console.common.api.R;
 import com.sincgars.console.common.api.ResultCode;
-import jakarta.validation.ConstraintViolation;
-import jakarta.validation.ConstraintViolationException;
+import javax.validation.ConstraintViolation;
+import javax.validation.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -17,7 +17,7 @@ import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
-import org.springframework.web.servlet.resource.NoResourceFoundException;
+import org.springframework.web.servlet.NoHandlerFoundException;
 
 import java.util.stream.Collectors;
 
@@ -79,8 +79,8 @@ public class GlobalExceptionHandler {
                 .body(R.fail(ResultCode.BAD_REQUEST, "请求方法不支持：" + ex.getMethod()));
     }
 
-    @ExceptionHandler(NoResourceFoundException.class)
-    public ResponseEntity<R<Void>> handleNoResource(NoResourceFoundException ex) {
+    @ExceptionHandler(NoHandlerFoundException.class)
+    public ResponseEntity<R<Void>> handleNoResource(NoHandlerFoundException ex) {
         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(R.fail(ResultCode.NOT_FOUND));
     }
 

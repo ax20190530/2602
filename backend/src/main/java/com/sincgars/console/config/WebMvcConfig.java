@@ -29,6 +29,8 @@ public class WebMvcConfig implements WebMvcConfigurer {
         registry.addInterceptor(authInterceptor)
                 .addPathPatterns("/**")
                 .excludePathPatterns("/auth/login", "/error", "/actuator/**", "/socket", "/spectrum", "/demo/**",
+                        "/manuals/preview", "/manuals/preview/page-image", "/manuals/preview/ask",
+                        "/manuals/preview/retrieve", "/manuals/preview/ask-auto",
                         "/doc.html", "/webjars/**", "/v3/api-docs/**", "/swagger-ui/**",
                         "/swagger-resources/**", "/favicon.ico")
                 .order(1);

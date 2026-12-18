@@ -11,6 +11,7 @@ import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Arrays;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -77,7 +78,7 @@ public class CryptoKeyServiceImpl implements CryptoKeyService {
 
     private List<CryptoKey> loadKeys() {
         return cryptoKeyMapper.selectList(Wrappers.<CryptoKey>lambdaQuery()
-                .in(CryptoKey::getKeyType, List.of(TYPE_TSK, TYPE_TEK))
+                .in(CryptoKey::getKeyType, Arrays.asList(TYPE_TSK, TYPE_TEK))
                 .orderByAsc(CryptoKey::getKeyType));
     }
 

@@ -7,6 +7,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -40,18 +41,35 @@ public class SocketSessionRegistry {
      * 广播事件，报文格式与前端 socket 工具约定一致：{ "type": "...", "payload": {...} }
      */
     public void broadcast(String type, Object payload) {
+        doBroadcast(null, type, payload);
+    }
+
+    /**
+     * 广播给除 origin 之外的所有连接（实时话音流转发使用，避免回声）
+     */
+    public void broadcastExcept(WebSocketSession origin, String type, Object payload) {
+        doBroadcast(origin, type, payload);
+    }
+
+    private void doBroadcast(WebSocketSession origin, String type, Object payload) {
         if (sessions.isEmpty()) {
             return;
         }
         String text;
         try {
-            text = objectMapper.writeValueAsString(Map.of("type", type, "payload", payload));
+            Map<String, Object> envelope = new LinkedHashMap<>();
+            envelope.put("type", type);
+            envelope.put("payload", payload);
+            text = objectMapper.writeValueAsString(envelope);
         } catch (Exception e) {
             log.warn("WebSocket 消息序列化失败: {}", e.getMessage());
             return;
         }
         TextMessage message = new TextMessage(text);
         sessions.forEach(session -> {
+            if (session == origin) {
+                return;
+            }
             try {
                 if (session.isOpen()) {
                     session.sendMessage(message);

@@ -255,6 +255,7 @@ import { useVolume } from '@/composables/useVolume.js'
 import { useConfigStore } from '@/store/config.js'
 import { toErrorMessage } from '@/api/http'
 import { playSimulatedSpeechStream, renderSimulatedSpeech } from '@/utils/simulatedVoice.js'
+import { startVoiceStream, stopVoiceStream, subscribeVoiceStream } from './voice-stream'
 
 const props = defineProps({
     radios: { type: Array, default: () => [] },
@@ -432,6 +433,7 @@ function clockText(total = 0) {
 const ptt = reactive({ active: false, seconds: 0 })
 const pttClock = computed(() => clockText(ptt.seconds))
 const { setTransmitting, setReceiving, setLiveMode } = useCallStatus()
+let unsubscribeVoice = null
 
 // 电台链路参数（显示在话音面板状态条上，后续可接真实配置）
 const RADIO_LINK = { channel: 'CH-01', freq: '45.850 MHz', crypto: '密话' }
@@ -693,6 +695,11 @@ async function startTalk(event) {
             micDiag.recorderState = 'starting…'
             micState.value = 'ready'
 
+            // 实时话音：8 kHz / 8 bit A-law 分帧推送（失败只记录，不影响本地录音）
+            startVoiceStream({ name: '本机' }).catch(err => {
+                console.warn('[voice] 实时话音推流启动失败', err)
+            })
+
             // 按住时实时音量检测（Web Audio analyser），显示录音条是否在跳
             try {
                 const audioCtxLocal = new (window.AudioContext || window.webkitAudioContext)()
@@ -735,6 +742,7 @@ async function stopTalk() {
     if (!ptt.active) return
     ptt.active = false
     setTransmitting(false)
+    stopVoiceStream()
     pttToken += 1
     clearInterval(pttTimer)
     pttTimer = null
@@ -800,6 +808,7 @@ async function stopTalk() {
 // 意外中断（指针取消 / 失焦）时不投递消息，仅回收资源
 async function cancelTalk() {
     setTransmitting(false)
+    stopVoiceStream()
     // 等 getUserMedia 链路跑完，避免 recorder 还没创建就被清空
     if (pttStartPromise) {
         await pttStartPromise
@@ -1063,9 +1072,19 @@ onMounted(() => {
     window.addEventListener('keydown', blockKeydown, true)
     window.addEventListener('keydown', handleSpaceDown)
     window.addEventListener('keyup', handleSpaceUp)
+    // 订阅其他电台的实时话音流：开始置「接收中」，结束恢复
+    unsubscribeVoice = subscribeVoiceStream({
+        onStart: () => setReceiving(true),
+        onStop: () => setReceiving(false),
+    })
 })
 onBeforeUnmount(() => {
     cancelTalk()
+    stopVoiceStream()
+    if (unsubscribeVoice) {
+        unsubscribeVoice()
+        unsubscribeVoice = null
+    }
     clearTimeout(squelchTimer)
     setReceiving(false)
     setLiveMode(false)

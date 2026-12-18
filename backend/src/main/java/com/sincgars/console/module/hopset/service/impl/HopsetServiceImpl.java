@@ -16,10 +16,12 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.stream.Collectors;
 
 /**
  * 跳频集管理服务实现。
@@ -55,7 +57,7 @@ public class HopsetServiceImpl implements HopsetService {
         List<HopsetChannelView> channels = new ArrayList<>(7);
         for (int channel = 1; channel <= 7; channel++) {
             Hopset hopset = byChannel.get(channel);
-            channels.add(toView(channel, hopset, channel == CUSTOM_CHANNEL ? customFreqs : List.of()));
+            channels.add(toView(channel, hopset, channel == CUSTOM_CHANNEL ? customFreqs : Collections.<Integer>emptyList()));
         }
         return channels;
     }
@@ -83,18 +85,18 @@ public class HopsetServiceImpl implements HopsetService {
         } else {
             hopsetMapper.updateById(hopset);
         }
-        return toView(channelNo, hopset, List.of());
+        return toView(channelNo, hopset, Collections.<Integer>emptyList());
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public HopsetChannelView saveCustom(CustomHopsetRequest request) {
-        List<Integer> freqs = request.getFreqs() == null ? List.of() : request.getFreqs().stream()
+        List<Integer> freqs = request.getFreqs() == null ? Collections.<Integer>emptyList() : request.getFreqs().stream()
                 .filter(Objects::nonNull)
                 .filter(freq -> freq > 0 && freq <= MAX_FREQ_KHZ)
                 .distinct()
                 .sorted()
-                .toList();
+                .collect(Collectors.toList());
         if (freqs.isEmpty()) {
             throw BusinessException.badRequest("请至少选择一个有效频点");
         }
@@ -138,7 +140,7 @@ public class HopsetServiceImpl implements HopsetService {
 
     private List<Integer> loadFreqs(Hopset hopset) {
         if (hopset == null) {
-            return List.of();
+            return Collections.emptyList();
         }
         return hopsetFreqMapper.selectList(Wrappers.<HopsetFreq>lambdaQuery()
                         .eq(HopsetFreq::getHopsetId, hopset.getId())
@@ -146,7 +148,7 @@ public class HopsetServiceImpl implements HopsetService {
                 .stream()
                 .map(HopsetFreq::getFreqKhz)
                 .filter(Objects::nonNull)
-                .toList();
+                .collect(Collectors.toList());
     }
 
     private HopsetChannelView toView(int channelNo, Hopset hopset, List<Integer> freqs) {

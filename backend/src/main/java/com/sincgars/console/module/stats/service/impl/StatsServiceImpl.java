@@ -228,13 +228,19 @@ public class StatsServiceImpl implements StatsService {
         if (msgType == null) {
             return CAT_TOTAL;
         }
-        return switch (msgType) {
-            case "text" -> CAT_TEXT;
-            case "image", "video" -> CAT_INTERNET;
-            case "audio" -> CAT_VOICE;
-            case "location" -> CAT_LOCATION;
-            default -> CAT_TOTAL;
-        };
+        switch (msgType) {
+            case "text":
+                return CAT_TEXT;
+            case "image":
+            case "video":
+                return CAT_INTERNET;
+            case "audio":
+                return CAT_VOICE;
+            case "location":
+                return CAT_LOCATION;
+            default:
+                return CAT_TOTAL;
+        }
     }
 
     private long estimateBytes(CommMessage message) {
@@ -242,15 +248,21 @@ public class StatsServiceImpl implements StatsService {
         if (type == null) {
             return 0;
         }
-        return switch (type) {
-            case "audio" -> Math.max(1, parseDurationSeconds(message.getDuration())) * AUDIO_BYTES_PER_SECOND;
-            case "image", "video" -> parseFileSize(message.getFileSize(), "image".equals(type) ? 96 * 1024 : 2 * 1024 * 1024);
-            case "location" -> 96;
-            case "text" -> message.getContent() == null ? 0
-                    : message.getContent().getBytes(StandardCharsets.UTF_8).length;
-            default -> message.getContent() == null ? 0
-                    : message.getContent().getBytes(StandardCharsets.UTF_8).length;
-        };
+        switch (type) {
+            case "audio":
+                return Math.max(1, parseDurationSeconds(message.getDuration())) * AUDIO_BYTES_PER_SECOND;
+            case "image":
+            case "video":
+                return parseFileSize(message.getFileSize(), "image".equals(type) ? 96 * 1024 : 2 * 1024 * 1024);
+            case "location":
+                return 96;
+            case "text":
+                return message.getContent() == null ? 0
+                        : message.getContent().getBytes(StandardCharsets.UTF_8).length;
+            default:
+                return message.getContent() == null ? 0
+                        : message.getContent().getBytes(StandardCharsets.UTF_8).length;
+        }
     }
 
     private long parseDurationSeconds(String duration) {
@@ -282,12 +294,21 @@ public class StatsServiceImpl implements StatsService {
         } catch (NumberFormatException e) {
             return fallback;
         }
-        double multiplier = switch (matcher.group(2).toUpperCase(Locale.ROOT)) {
-            case "GB" -> 1024D * 1024 * 1024;
-            case "MB" -> 1024D * 1024;
-            case "KB" -> 1024D;
-            default -> 1D;
-        };
+        double multiplier;
+        switch (matcher.group(2).toUpperCase(Locale.ROOT)) {
+            case "GB":
+                multiplier = 1024D * 1024 * 1024;
+                break;
+            case "MB":
+                multiplier = 1024D * 1024;
+                break;
+            case "KB":
+                multiplier = 1024D;
+                break;
+            default:
+                multiplier = 1D;
+                break;
+        }
         return Math.max(0, Math.round(value * multiplier));
     }
 
@@ -315,6 +336,27 @@ public class StatsServiceImpl implements StatsService {
         return value == null ? 0 : value;
     }
 
-    private record WindowSpec(String code, String label, Duration duration) {
+    private static final class WindowSpec {
+        private final String code;
+        private final String label;
+        private final Duration duration;
+
+        private WindowSpec(String code, String label, Duration duration) {
+            this.code = code;
+            this.label = label;
+            this.duration = duration;
+        }
+
+        private String code() {
+            return code;
+        }
+
+        private String label() {
+            return label;
+        }
+
+        private Duration duration() {
+            return duration;
+        }
     }
 }

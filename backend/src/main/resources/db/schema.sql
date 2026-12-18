@@ -230,3 +230,23 @@ CREATE TABLE IF NOT EXISTS `system_alarm`
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4
   COLLATE = utf8mb4_general_ci COMMENT ='系统告警记录';
+
+-- 11. AI 手册元数据（PDF 文件保存在后端本地持久目录）
+CREATE TABLE IF NOT EXISTS `manual_document`
+(
+    `id`             BIGINT       NOT NULL COMMENT '主键（雪花 ID）',
+    `original_name`  VARCHAR(255) NOT NULL COMMENT '上传时的文件名',
+    `stored_name`    VARCHAR(64)  NOT NULL COMMENT '服务端生成的存储文件名',
+    `storage_path`   VARCHAR(512) NOT NULL COMMENT '后端持久目录中的文件路径',
+    `page_count`     INT          NOT NULL COMMENT 'PDF 页数',
+    `uploaded_by`    VARCHAR(64)  NOT NULL COMMENT '上传用户名',
+    `created_at`     DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+    `updated_at`     DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
+    `deleted`        TINYINT      NOT NULL DEFAULT 0 COMMENT '逻辑删除：0 正常 / 1 已删除',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_stored_name` (`stored_name`),
+    KEY `idx_uploaded_by` (`uploaded_by`),
+    KEY `idx_created_at` (`created_at`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_general_ci COMMENT ='AI 设备手册';

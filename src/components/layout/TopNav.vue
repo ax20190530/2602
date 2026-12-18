@@ -42,6 +42,10 @@
                     <Connection />
                 </el-icon> 接口自检
             </span>
+            <!-- <span class="divider">|</span>
+            <span class="action-btn" @click="$router.push('/manuals')">
+                <el-icon><Connection /></el-icon> AI 手册问答
+            </span> -->
             <span class="divider">|</span>
             <span class="identity" :title="operatorLabel">
                 <el-icon><User /></el-icon>

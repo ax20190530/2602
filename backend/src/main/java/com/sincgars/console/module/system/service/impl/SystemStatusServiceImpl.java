@@ -16,6 +16,9 @@ import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -36,7 +39,8 @@ public class SystemStatusServiceImpl implements SystemStatusService {
     private static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("HH:mm:ss");
 
     private static final String SELF_RADIO_NAME = "本台";
-    private static final Set<String> ALARM_LEVELS = Set.of("error", "warn", "info");
+    private static final Set<String> ALARM_LEVELS = Collections.unmodifiableSet(
+            new HashSet<>(Arrays.asList("error", "warn", "info")));
 
     private final NetworkConfigMapper networkConfigMapper;
     private final RadioStationMapper radioStationMapper;

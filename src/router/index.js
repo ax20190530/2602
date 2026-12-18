@@ -25,6 +25,12 @@ const routes = [
         meta: { requiresAuth: true, role: 'admin', title: `跳频集与密钥管理 · ${APP_NAME}` },
     },
     {
+        path: '/manuals',
+        name: 'manuals',
+        component: () => import('@/views/ManualAssistantView.vue'),
+        meta: { requiresAuth: true, title: `AI 手册问答 · ${APP_NAME}` },
+    },
+    {
         path: '/403',
         name: 'forbidden',
         component: () => import('@/views/ForbiddenView.vue'),
