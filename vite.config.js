@@ -21,13 +21,13 @@ export default defineConfig({
     proxy: {
       // 拦截以 /api 开头的请求，去掉前缀后转发到后端根路径
       '/api': {
-        target: 'http://127.0.0.1:8080',
+        target: 'http://127.0.0.1:7070',
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/api/, '')
       },
       // 拦截 /ws 开头的 WebSocket 请求
       '/ws': {
-        target: 'ws://127.0.0.1:8080',
+        target: 'ws://127.0.0.1:7070',
         ws: true,
         changeOrigin: true
       }

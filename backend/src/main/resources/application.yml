@@ -48,6 +48,16 @@ deepseek:
 manual:
   storage-dir: ${MANUAL_STORAGE_DIR:./data/manuals}
 
+# 电台硬件桥接（C++ radio_bridge，TCP NDJSON）：/radio/data 与 /socket 话音经此下发 FPGA
+radio:
+  bridge:
+    enabled: ${RADIO_BRIDGE_ENABLED:true}
+    host: ${RADIO_BRIDGE_HOST:127.0.0.1}
+    port: ${RADIO_BRIDGE_PORT:9100}
+    connect-timeout-ms: ${RADIO_BRIDGE_CONNECT_TIMEOUT_MS:1500}
+    request-timeout-ms: ${RADIO_BRIDGE_REQUEST_TIMEOUT_MS:10000}
+    reconnect-interval-ms: ${RADIO_BRIDGE_RECONNECT_INTERVAL_MS:3000}
+
 # 接口文档：http://127.0.0.1:8080/doc.html
 springdoc:
   api-docs:

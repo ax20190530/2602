@@ -8,6 +8,14 @@ import { socket } from '@/utils/socket'
 
 const TX_EVENTS = ['voiceStart', 'voiceFrame', 'voiceStop']
 
+/** 一次发话会话标识：前端生成并贯穿 voiceStart/voiceFrame/voiceStop，后端据此映射桥接 callId */
+function createCallId() {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return `vc-${crypto.randomUUID()}`
+    }
+    return `vc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
 /* ==================== 发送端 ==================== */
 
 let tx = null
@@ -24,6 +32,7 @@ export async function startVoiceStream(meta = {}) {
     if (tx) return true
     const name = meta.name || '本机'
     const radioCode = meta.radioCode || ''
+    const callId = createCallId()
 
     const stream = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
@@ -51,24 +60,27 @@ export async function startVoiceStream(meta = {}) {
         const alaw = encodeAlaw(pcm)
         socket.send({
             type: 'voiceFrame',
-            payload: { from: name, code: radioCode, seq: seq++, frame: bytesToBase64(alaw) },
+            payload: { from: name, code: radioCode, callId, seq: seq++, frame: bytesToBase64(alaw) },
         })
     }
 
     source.connect(node)
-    socket.send({ type: 'voiceStart', payload: { from: name, code: radioCode, rate: ALAW_AUDIO.sampleRate } })
+    socket.send({
+        type: 'voiceStart',
+        payload: { from: name, code: radioCode, callId, sampleRate: ALAW_AUDIO.sampleRate },
+    })
 
-    tx = { ctx, node, source, stream, name, radioCode }
+    tx = { ctx, node, source, stream, name, radioCode, callId }
     return true
 }
 
 /** 结束采集并广播 voiceStop */
 export function stopVoiceStream() {
     if (!tx) return
-    const { ctx, node, source, stream, name, radioCode } = tx
+    const { ctx, node, source, stream, name, radioCode, callId } = tx
     tx = null
     try {
-        socket.send({ type: 'voiceStop', payload: { from: name, code: radioCode } })
+        socket.send({ type: 'voiceStop', payload: { from: name, code: radioCode, callId } })
     } catch (_) { /* 连接已断开时忽略 */ }
     node.port.onmessage = null
     try { source.disconnect() } catch (_) { /* ignore */ }

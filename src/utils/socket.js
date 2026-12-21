@@ -16,6 +16,10 @@ class SocketService {
         if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
             return
         }
+        if (this.reconnectTimer) {
+            clearTimeout(this.reconnectTimer)
+            this.reconnectTimer = null
+        }
 
         this.url = url
         this.isManualClose = false
@@ -30,15 +34,22 @@ class SocketService {
     }
 
     initEvent() {
-        this.ws.onopen = () => {
+        const ws = this.ws
+
+        ws.onopen = () => {
+            if (this.ws !== ws) return
             console.log('WebSocket 已连接')
             this.isConnected = true
-            this.reconnectTimer = null
+            if (this.reconnectTimer) {
+                clearTimeout(this.reconnectTimer)
+                this.reconnectTimer = null
+            }
             this.startHeartbeat() // 开启心跳
             this.emit('open') // 触发自定义的 open 事件
         }
 
-        this.ws.onmessage = (event) => {
+        ws.onmessage = (event) => {
+            if (this.ws !== ws) return
             try {
                 const data = parseJsonSafe(event.data)
                 // 后端返回格式：{ type: 'xxx', payload: {...} }
@@ -54,9 +65,11 @@ class SocketService {
             }
         }
 
-        this.ws.onclose = () => {
+        ws.onclose = () => {
+            if (this.ws !== ws) return
             console.log('WebSocket 已断开')
             this.isConnected = false
+            this.ws = null
             this.stopHeartbeat()
             this.emit('close')
 
@@ -65,7 +78,8 @@ class SocketService {
             }
         }
 
-        this.ws.onerror = (error) => {
+        ws.onerror = (error) => {
+            if (this.ws !== ws) return
             console.error('WebSocket 发生错误:', error)
             this.emit('error', error)
         }
@@ -75,6 +89,8 @@ class SocketService {
     reconnect() {
         if (this.reconnectTimer) return
         this.reconnectTimer = setTimeout(() => {
+            // 必须先清空定时器标识，否则本次重连失败后 onclose 再次调用 reconnect() 会被直接跳过
+            this.reconnectTimer = null
             console.log('尝试重连 WebSocket...')
             this.connect(this.url)
         }, 3000) // 3秒后重连
@@ -115,6 +131,7 @@ class SocketService {
         }
         this.stopHeartbeat()
         clearTimeout(this.reconnectTimer)
+        this.reconnectTimer = null
     }
 
     // === 发布订阅机制 ===

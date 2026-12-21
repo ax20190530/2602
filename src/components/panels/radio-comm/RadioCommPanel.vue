@@ -281,7 +281,7 @@ import { useMapFocus } from '@/composables/useMapFocus.js'
 import { useRadioHighlight } from '@/composables/useRadioHighlight.js'
 import { socket } from '@/utils/socket'
 import { buildRadioSocketUrl } from '@/api/config'
-import { pageMessages } from '@/api/radioComm'
+import { pageMessages, sendRadioData } from '@/api/radioComm'
 import { toErrorMessage } from '@/api/http'
 
 const { focusMessageLocation, clearMessageLocation } = useMapFocus()
@@ -763,6 +763,13 @@ async function handleSend(payload) {
         return
     }
     if (!message) return
+    // 同步下发电台硬件桥接：POST /radio/data → C++ 桥接 9100 → FPGA
+    try {
+        await sendRadioData({ text: message.content })
+    } catch (error) {
+        console.warn('[radio] 电台数据下发失败', error)
+        ElMessage.warning(`消息已记录，${toErrorMessage(error, '电台数据下发失败')}`)
+    }
     const targets = message.mentions.filter(name => name !== MENTION_ALL).map(name => Number(name.slice(3)))
     if (!voice.value?.sendText(message.content, targets)) ElMessage.warning('消息已记录，传输服务未连接')
 }

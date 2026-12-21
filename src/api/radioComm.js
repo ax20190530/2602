@@ -65,6 +65,21 @@ export function recordCall(data) {
 }
 
 /**
+ * 电台业务数据下发 POST /radio/data
+ * 后端经 C++ 桥接（127.0.0.1:9100）转为 FPGA 发送帧。
+ * @param {{text?:string, content?:string, payload?:string}} data text/content 为文本，payload 为 Base64 二进制
+ * @returns {Promise<{forwarded:boolean, bytes:number, frames:number}>}
+ */
+export function sendRadioData(data) {
+    return request({ url: '/radio/data', method: 'post', data })
+}
+
+/** 电台桥接状态 GET /radio/status */
+export function radioBridgeStatus() {
+    return request({ url: '/radio/status' })
+}
+
+/**
  * 收藏/取消收藏 PUT /messages/{id}/favorite?value=true|false
  * @param {number|string} id
  * @param {boolean} value
