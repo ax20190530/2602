@@ -6,6 +6,7 @@
  * 3. 统一异常：网络错误、超时、参数校验(422)、鉴权(401)、未完成请求(409)、TCP 异常(500)
  */
 import axios from 'axios'
+import { voiceDevice } from '@/utils/voiceDevice'
 import { apiConfig } from './config'
 import { clearAuth, getToken } from '@/utils/authToken'
 import { parseJsonSafe } from '@/utils/jsonSafe'
@@ -68,6 +69,7 @@ function createHttp() {
     // 除登录接口外，所有请求自动附加 JWT
     const token = getToken()
     if (token) cfg.headers['Authorization'] = `Bearer ${token}`
+    if (/^\/(messages|stats)(\/|$)/.test(cfg.url)) cfg.headers['X-Voice-Device'] = voiceDevice()
     if (apiConfig.apiKey) cfg.headers['X-API-Key'] = apiConfig.apiKey
     return cfg
   })
@@ -156,4 +158,11 @@ export async function request({ method = 'get', url, params, data, timeout } = {
 export function toErrorMessage(error, fallback = '接口调用失败') {
   if (error instanceof ApiError) return error.message
   return error?.message || fallback
+}
+
+export async function fetchRecording(path) {
+  if (!/^\/messages\/voice\/ptt-[a-f0-9-]+$/.test(path)) throw new Error('录音地址无效')
+  const { data } = await getHttp().get(path, { responseType: 'blob', headers: { Accept: 'audio/wav, application/json' } })
+  if (!data.type.startsWith('audio/') || data.size <= 44) throw new Error('录音不可用或无权限')
+  return data
 }

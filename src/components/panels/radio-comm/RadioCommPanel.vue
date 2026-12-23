@@ -122,7 +122,7 @@
 
                 <el-table-column label="对方电台" width="100">
                     <template #default="{ row }">
-                        <span v-if="row.from === 'self'">{{ peerLabel(row) }}</span>
+                        <span v-if="row.from === 'self' || row.msgNo?.startsWith('PTT-')">{{ peerLabel(row) }}</span>
                         <button v-else type="button" class="station"
                             @click.stop="openStationCard(row)">{{ peerLabel(row) }}</button>
                     </template>
@@ -172,7 +172,8 @@
                         <span v-if="row.favorited" class="fav-mark" aria-label="已收藏">★</span>
                         <!-- 语音：内嵌播放器（进度可拖拽、音量联动） -->
                         <template v-if="row.type === 'audio'">
-                            <VoiceMessagePlayer :src="row.src" :duration="row.duration" :size="row.size"
+                            <span v-if="row.content === '实时话音（中断）'">中断</span>
+                            <VoiceMessagePlayer :recorded="row.msgNo?.startsWith('PTT-')" :src="row.src" :duration="row.duration" :size="row.size"
                                 :mime="row.mime || ''" @play="clearNew(row)" />
                         </template>
                         <!-- 图片：名称 + 大小 -->
@@ -282,7 +283,7 @@ import { useRadioHighlight } from '@/composables/useRadioHighlight.js'
 import { socket } from '@/utils/socket'
 import { buildRadioSocketUrl } from '@/api/config'
 import { pageMessages, sendRadioData } from '@/api/radioComm'
-import { toErrorMessage } from '@/api/http'
+import { request, toErrorMessage } from '@/api/http'
 
 const { focusMessageLocation, clearMessageLocation } = useMapFocus()
 const { highlightRadio } = useRadioHighlight()
@@ -291,7 +292,7 @@ const profile = CHAT_PROFILE
 const {
     radios, messages, hasMore, loadingOlder, unread, onlineRadios,
     receiveText, receiveCall, receiveMessage, sendMessage, sendMedia, recordIncomingCall, loadOlder, removeMessage, removeMessages, toggleFavorite,
-    favoriteMany, markAllRead, increaseUnread, markRead, init,
+    favoriteMany, markAllRead, increaseUnread, markRead, init, appendMessage,
 } = useRadioChat()
 
 const scrollEl = ref(null)
@@ -380,6 +381,7 @@ async function handleIncomingCallComplete({ code, name, duration, src, size, mim
     }
 }
 function peerLabel(message) {
+    if (message.msgNo?.startsWith('PTT-')) return '公共对讲组'
     if (message.from !== 'self') return message.name || '—'
     return message.mentions?.map(name => name.replace(/^@/, '')).join('、') || '所有电台'
 }
@@ -692,7 +694,7 @@ onMounted(async () => {
     try {
         await Promise.all(
             messages.value
-                .filter(m => m.type === 'audio' && !m.src)
+                .filter(m => m.type === 'audio' && !m.src && !m.msgNo?.startsWith('PTT-'))
                 .map(async m => {
                     const secs = typeof m.duration === 'number'
                         ? m.duration
@@ -721,6 +723,7 @@ onMounted(async () => {
         }
         receiveMessage(payload)
     }
+    socket.on('voiceSaved', onVoiceSaved)
     socket.on('radioComm', handleRemoteMessage)
     window.__radioCommHandler = handleRemoteMessage
 
@@ -736,7 +739,19 @@ onMounted(async () => {
 
 })
 
+async function onVoiceSaved({ id }) {
+    if (!/^\d+$/.test(id)) return
+    try {
+        const item = await request({ url: '/messages/' + id })
+        appendMessage(mapMessage(item, radios.value))
+        if (mode.value === 'history') await loadHistory(1)
+    } catch (e) {
+        ElMessage.warning(toErrorMessage(e, '读取对讲记录失败'))
+    }
+}
+
 onBeforeUnmount(() => {
+    socket.off('voiceSaved', onVoiceSaved)
     scrollEl.value?.removeEventListener?.('scroll', handleScroll)
     if (window.__radioCommHandler) { socket.off('radioComm', window.__radioCommHandler); window.__radioCommHandler = null }
     if (window.__radioCallHandler) { socket.off('radioCall', window.__radioCallHandler); window.__radioCallHandler = null }

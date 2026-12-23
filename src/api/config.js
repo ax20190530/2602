@@ -34,6 +34,20 @@ export function applyRuntimeConfig(raw = {}) {
 
   if (typeof raw.apiKey === 'string') apiConfig.apiKey = raw.apiKey
 
+  // 局域网客户端不能把服务器的回环地址当作自己的地址。
+  // HTTPS 部署由同源入口代理 /api、/socket、/spectrum，显式远程地址保持不变。
+  if (typeof location !== 'undefined') {
+    const local = /^(https?|wss?):\/\/(localhost|127\.0\.0\.1)(?=[:/]|$)/i
+    const secure = location.protocol === 'https:'
+    const remote = !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
+    if (secure || remote) {
+      if (local.test(apiConfig.apiBaseUrl)) apiConfig.apiBaseUrl = secure
+        ? location.origin + '/api' : apiConfig.apiBaseUrl.replace(local, 'http://' + location.hostname)
+      if (!apiConfig.baseUrlWs || local.test(apiConfig.baseUrlWs)) apiConfig.baseUrlWs = secure
+        ? 'wss://' + location.host : apiConfig.apiBaseUrl.replace(/^http/, 'ws')
+    }
+  }
+
   const timeout = Number(raw.apiTimeout || raw.timeout)
   if (Number.isFinite(timeout) && timeout > 0) apiConfig.apiTimeout = timeout
 

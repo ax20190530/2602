@@ -150,17 +150,24 @@ static std::vector<uint8_t> Base64Decode(const std::string& text) {
 
 // 将 16 位 PCM 采样编码为 8 位 G.711 A-law 字节。
 [[maybe_unused]] static uint8_t AlawEncodeSample(int16_t pcm) {
-    int value = pcm;
-    int sign = (value >> 8) & 0x80;
-    if (sign != 0) value = -value;
-    if (value > 32635) value = 32635;
-    if (sign != 0) value -= 8;
-    else value += 8;
-
-    int exponent = 7;
-    for (int mask = 0x4000; (value & mask) == 0 && exponent > 0; exponent -= 1, mask >>= 1) {
+    const int value = static_cast<int>(pcm);
+    const int sign = value < 0 ? 0x80 : 0;
+    const int mag = std::min(32767, std::abs(value));
+    int exponent;
+    int mantissa;
+    if (mag < 0x100) {
+        exponent = 0;
+        mantissa = std::min(15, std::max(0, (mag - 8 + 8) / 16));
+    } else {
+        exponent = 1;
+        while (exponent < 7 && mag >= (0x108 << exponent)) {
+            exponent += 1;
+        }
+        const int scaled = exponent == 1
+            ? mag
+            : (mag + (1 << (exponent - 2))) >> (exponent - 1);
+        mantissa = std::min(15, std::max(0, (scaled - 264 + 8) / 16));
     }
-    const int mantissa = (value >> (exponent + 3)) & 0x0F;
     return static_cast<uint8_t>(((sign | (exponent << 4) | mantissa) ^ 0x55) & 0xFF);
 }
 
@@ -171,7 +178,6 @@ static int16_t AlawDecodeSample(uint8_t alaw) {
     const int exponent = (value >> 4) & 0x07;
     int sample = ((value & 0x0F) << 4) + 8;
     if (exponent != 0) sample = (sample + 0x100) << (exponent - 1);
-    else sample <<= 1;
     return static_cast<int16_t>(sign != 0 ? -sample : sample);
 }
 
@@ -587,7 +593,7 @@ public:
     // 建立发送器状态并连接 FPGA（no-fpga 模式下只打印提示，不连接）。
     void Connect() {
         if (m_noFpga) {
-            std::cout << "[bridge] no-fpga mode：仅打印前台下发的数据/话音，不向 FPGA 发送帧"
+            std::cout << "[bridge] no-fpga mode：跳过 FPGA 下发，公共对讲仍会回传"
                       << std::endl;
             return;
         }
@@ -942,10 +948,11 @@ static constexpr const char* RX_RADIO_NAME = "电台2";
 
 class BridgeServer {
 public:
-    // 构造后台连接服务，保存监听端口与发送器引用。
-    BridgeServer(uint16_t listenPort, RadioTx& tx) : m_listenPort(listenPort), m_tx(tx) {}
+    // 构造后台连接服务，保存监听地址、端口与发送器引用。
+    BridgeServer(std::string listenHost, uint16_t listenPort, RadioTx& tx)
+        : m_listenHost(std::move(listenHost)), m_listenPort(listenPort), m_tx(tx) {}
 
-    // 绑定本地端口并循环接受后台连接，同时启动控制台输入线程。
+    // 绑定指定监听地址并循环接受后台连接，同时启动控制台输入线程。
     void Run() {
         SocketHandle server = socket(AF_INET, SOCK_STREAM, 0);
         if (server == kInvalidSocket) throw std::runtime_error("socket() failed");
@@ -956,19 +963,28 @@ public:
 
         sockaddr_in address{};
         address.sin_family = AF_INET;
-        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (m_listenHost.empty() || m_listenHost == "0.0.0.0" || m_listenHost == "*") {
+            address.sin_addr.s_addr = htonl(INADDR_ANY);
+        } else {
+            address.sin_addr.s_addr = inet_addr(m_listenHost.c_str());
+            if (address.sin_addr.s_addr == INADDR_NONE) {
+                CloseHandle(server);
+                throw std::runtime_error("invalid listen host: " + m_listenHost);
+            }
+        }
         address.sin_port = htons(m_listenPort);
 
         if (bind(server, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
             CloseHandle(server);
-            throw std::runtime_error("bind failed on 127.0.0.1:" + std::to_string(m_listenPort));
+            throw std::runtime_error("bind failed on " + m_listenHost + ":" +
+                                     std::to_string(m_listenPort));
         }
         if (listen(server, 4) != 0) {
             CloseHandle(server);
             throw std::runtime_error("listen failed");
         }
 
-        std::cout << "[bridge] listening on 127.0.0.1:" << m_listenPort
+        std::cout << "[bridge] listening on " << m_listenHost << ":" << m_listenPort
                   << " (NDJSON, backend connects here)" << std::endl;
 
         std::thread([this]() { InputLoop(); }).detach();
@@ -991,6 +1007,7 @@ public:
                 m_clientConn = conn;
             }
             std::cout << "[bridge] backend connected" << std::endl;
+            m_relayId.clear();
             ServeClient(conn);
             {
                 std::lock_guard<std::mutex> lock(m_clientMutex);
@@ -1098,7 +1115,7 @@ private:
             if (SendRxDataToFrontend(text)) {
                 std::cout << "[tx] 已向后台发送数据 -> " << text << std::endl;
             } else {
-                std::cout << "[tx] 发送失败：后台未连接（请先启动 Spring Boot 后端）" << std::endl;
+                std::cout << "[tx] 发送失败：后台未连接（请确认 Spring Boot 已启动，且 radio.bridge.host 指向本机 IP，端口与桥接监听端口一致）" << std::endl;
             }
             return;
         }
@@ -1128,7 +1145,7 @@ private:
                 << "\",\"radioCode\":\"" << RX_RADIO_CODE
                 << "\",\"radioName\":\"" << JsonEscape(RX_RADIO_NAME) << "\"}";
             if (!SendToBackend(out.str())) {
-                std::cout << "[tx] 发送话音失败：后台未连接（请先启动 Spring Boot 后端）" << std::endl;
+                std::cout << "[tx] 发送话音失败：后台未连接（请确认 Spring Boot 已启动，且 radio.bridge.host 指向本机 IP，端口与桥接监听端口一致）" << std::endl;
                 return;
             }
         }
@@ -1198,6 +1215,41 @@ private:
         SendLine(conn, out.str());
     }
 
+    // 公共对讲组独立于硬件下发。只回传当前 TCP 会话的连续原始帧。
+    void Relay(SocketHandle conn, const std::string& line, const std::string& type, long long id) {
+        const auto call = JsonGetString(line, "callId");
+        if (call.empty() || call.size() > 64 ||
+            call.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != std::string::npos)
+            throw std::runtime_error("invalid relay callId");
+        std::ostringstream event;
+        event << "{\"callId\":\"" << call << "\",\"relay\":\"group\",\"type\":\"rxVoice";
+        if (type == "voiceStart") {
+            if (JsonGetInt(line, "sampleRate", 0) != 8000) throw std::runtime_error("invalid relay rate");
+            // 单个 Java 仲裁者的新会话替换因超时遗留的旧会话。
+            m_relayId = call;
+            m_relaySeq = 0;
+            event << "Start\",\"sampleRate\":8000}";
+        } else if (call != m_relayId) {
+            throw std::runtime_error("inactive relay call");
+        } else if (type == "voiceFrame") {
+            const auto seq = JsonGetInt(line, "seq", -1);
+            const auto frame = JsonGetString(line, "frame");
+            if (seq != m_relaySeq || seq >= 3000 || frame.size() != 216 ||
+                Base64Decode(frame).size() != ALAW_FRAME_BYTES) throw std::runtime_error("invalid relay frame");
+            event << "Frame\",\"seq\":" << seq << ",\"frame\":\"" << JsonEscape(frame) << "\"}";
+            ++m_relaySeq;
+        } else {
+            event << "End\",\"frames\":" << m_relaySeq << "}";
+            m_relayId.clear();
+        }
+        SendLine(conn, event.str());
+        if (type != "voiceFrame") {
+            std::cout << "[relay] " << type << " callId=" << call << " frames=" << m_relaySeq << std::endl;
+            SendLine(conn, "{\"type\":\"" + std::string(type == "voiceStart" ? "voiceStarted" : "voiceResult") +
+                "\",\"id\":" + std::to_string(id) + ",\"callId\":\"" + call + "\"}");
+        }
+    }
+
     // 解析并分发后台发来的 NDJSON 请求：ping/status/txData/voiceStart/voiceFrame/voiceEnd。
     void HandleLine(SocketHandle conn, const std::string& line) {
         const std::string type = JsonGetString(line, "type");
@@ -1262,6 +1314,11 @@ private:
                 return;
             }
 
+            if ((type == "voiceStart" || type == "voiceFrame" || type == "voiceEnd")
+                && JsonGetString(line, "relay") == "group") {
+                Relay(conn, line, type, id);
+                return;
+            }
             if (type == "voiceStart") {
                 const std::string callId = JsonGetString(line, "callId");
                 const long long sampleRate = JsonGetInt(line, "sampleRate", 8000);
@@ -1330,15 +1387,18 @@ private:
 
             ReplyError(conn, id, "unknown message type: " + type);
         } catch (const std::exception& error) {
-            if (type == "voiceEnd") m_voiceActive = false;
+            if (type == "voiceEnd" && JsonGetString(line, "relay") != "group") m_voiceActive = false;
             ReplyError(conn, id, error.what());
         }
     }
 
+    std::string m_listenHost;
     uint16_t m_listenPort;
     RadioTx& m_tx;
     bool m_voiceActive = false;
     std::string m_voiceCallId;
+    std::string m_relayId;
+    int m_relaySeq = 0;
     std::mutex m_clientMutex;
     std::mutex m_sendMutex;
     SocketHandle m_clientConn = kInvalidSocket;
@@ -1353,8 +1413,9 @@ private:
 static void PrintUsage(const char* program) {
     std::cout
         << "Usage: " << program
-        << " [--listen-port 9100] [--fpga-ip 127.0.0.1] [--fpga-port 5002] [--no-fpga]\n"
-        << "  --no-fpga: 不开 FPGA 连接，只把收到前台的数据/话音打印到控制台（用于联调验证）\n"
+        << " [--listen-host 0.0.0.0] [--listen-port 9100] [--fpga-ip 127.0.0.1] [--fpga-port 5002] [--no-fpga]\n"
+        << "  --listen-host: 桥接监听地址，默认 0.0.0.0（允许其他 IP 的 Spring Boot 连接；仅本机可用 127.0.0.1）\n"
+        << "  --no-fpga: 跳过 FPGA 下发，公共对讲仍会回传\n"
         << "  Backend -> bridge: TCP NDJSON, e.g.\n"
         << "    {\"type\":\"status\",\"id\":1}\n"
         << "    {\"type\":\"txData\",\"id\":2,\"text\":\"hello\"}\n"
@@ -1375,6 +1436,7 @@ int main(int argc, char* argv[]) {
     signal(SIGPIPE, SIG_IGN);
 #endif
 
+    std::string listenHost = "0.0.0.0";
     uint16_t listenPort = 9100;
     std::string fpgaIp = "127.0.0.1";
     uint16_t fpgaPort = 5002;
@@ -1382,7 +1444,9 @@ int main(int argc, char* argv[]) {
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
-        if (arg == "--listen-port" && i + 1 < argc) {
+        if (arg == "--listen-host" && i + 1 < argc) {
+            listenHost = argv[++i];
+        } else if (arg == "--listen-port" && i + 1 < argc) {
             listenPort = static_cast<uint16_t>(std::atoi(argv[++i]));
         } else if (arg == "--fpga-ip" && i + 1 < argc) {
             fpgaIp = argv[++i];
@@ -1413,9 +1477,9 @@ int main(int argc, char* argv[]) {
             tx.Connect();
         } catch (const std::exception& error) {
             std::cerr << "[bridge] FPGA not connected yet: " << error.what()
-                      << "（无硬件时可用 --no-fpga 仅打印前台数据/话音）" << std::endl;
+                      << "（无硬件时可用 --no-fpga 保留公共对讲）" << std::endl;
         }
-        BridgeServer server(listenPort, tx);
+        BridgeServer server(listenHost, listenPort, tx);
         server.Run();
     } catch (const std::exception& error) {
         std::cerr << "[bridge] fatal: " << error.what() << std::endl;

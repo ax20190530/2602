@@ -167,7 +167,7 @@
 
                             <div class="live-mode" :class="{ 'is-on': liveMode }"
                                 title="开启后实时接收其他电台的话音通话">
-                                <el-switch v-model="liveMode" size="small" />
+                                <el-switch v-model="liveMode" :disabled="!liveMode && ptt.active" size="small" />
                                 <span @click="toggleLiveMode">实时</span>
                                 <i aria-hidden="true"></i>
                             </div>
@@ -255,7 +255,7 @@ import { useVolume } from '@/composables/useVolume.js'
 import { useConfigStore } from '@/store/config.js'
 import { toErrorMessage } from '@/api/http'
 import { playSimulatedSpeechStream, renderSimulatedSpeech } from '@/utils/simulatedVoice.js'
-import { startVoiceStream, stopVoiceStream, subscribeVoiceStream } from './voice-stream'
+import { createIntercom } from './voice-stream'
 
 const props = defineProps({
     radios: { type: Array, default: () => [] },
@@ -433,7 +433,6 @@ function clockText(total = 0) {
 const ptt = reactive({ active: false, seconds: 0 })
 const pttClock = computed(() => clockText(ptt.seconds))
 const { setTransmitting, setReceiving, setLiveMode } = useCallStatus()
-let unsubscribeVoice = null
 
 // 电台链路参数（显示在话音面板状态条上，后续可接真实配置）
 const RADIO_LINK = { channel: 'CH-01', freq: '45.850 MHz', crypto: '密话' }
@@ -523,8 +522,11 @@ const rssiBars = computed(() => {
 })
 
 const voiceState = computed(() => {
-    if (incoming.active) return { class: 'is-rx', label: '收话中' }
+    if (incoming.active || voiceReceiving.value) return { class: 'is-rx', label: '收话中' }
     if (ptt.active) return { class: 'is-tx', label: '发话中' }
+    if (liveMode.value && intercom.pending.value) return { class: 'is-listen', label: '申请发话' }
+    if (liveMode.value && !intercom.joined.value) return { class: 'is-idle', label: '连接中' }
+    if (liveMode.value && !intercom.bridgeOnline.value) return { class: 'is-idle', label: '桥接离线' }
     if (squelchTail.value) return { class: 'is-tail', label: '静噪回位' }
     if (liveMode.value) return { class: 'is-listen', label: '守听中' }
     return { class: 'is-idle', label: '待机 · 静噪开启' }
@@ -639,8 +641,10 @@ async function runMicDiagnostics() {
 }
 
 async function startTalk(event) {
-    if (ptt.active) return
+    if (ptt.active || incoming.active) return
+    if (event?.button > 0) return
     if (event?.type === 'pointerdown') event.currentTarget.setPointerCapture?.(event.pointerId)
+    if (liveMode.value) return intercom.press()
     ptt.active = true
     setTransmitting(true)
     playBeep(880, 0.07)
@@ -661,7 +665,10 @@ async function startTalk(event) {
     // 有麦克风时同步录音，失败则保持纯模拟通联
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
         micState.value = 'denied'
-        ElMessage.warning('当前浏览器不支持麦克风录音，将跳过音频（仅发送通联记录）')
+        const insecure = window.isSecureContext === false
+        ElMessage.warning(insecure
+            ? '当前页面不是 HTTPS/localhost，浏览器禁止访问麦克风，无法发送实时话音；请用 localhost 或 HTTPS 打开'
+            : '当前浏览器不支持麦克风录音，将跳过音频（仅发送通联记录）')
         pttStartPromise = Promise.resolve()
         return
     }
@@ -694,11 +701,6 @@ async function startTalk(event) {
             pttRecorder.start(250) // 每 250ms 吐一块，保证松开时数据也有
             micDiag.recorderState = 'starting…'
             micState.value = 'ready'
-
-            // 实时话音：8 kHz / 8 bit A-law 分帧推送（失败只记录，不影响本地录音）
-            startVoiceStream({ name: '本机' }).catch(err => {
-                console.warn('[voice] 实时话音推流启动失败', err)
-            })
 
             // 按住时实时音量检测（Web Audio analyser），显示录音条是否在跳
             try {
@@ -739,10 +741,10 @@ async function startTalk(event) {
 }
 
 async function stopTalk() {
+    if (liveMode.value) return intercom.release()
     if (!ptt.active) return
     ptt.active = false
     setTransmitting(false)
-    stopVoiceStream()
     pttToken += 1
     clearInterval(pttTimer)
     pttTimer = null
@@ -807,8 +809,8 @@ async function stopTalk() {
 
 // 意外中断（指针取消 / 失焦）时不投递消息，仅回收资源
 async function cancelTalk() {
+    intercom.release(true)
     setTransmitting(false)
-    stopVoiceStream()
     // 等 getUserMedia 链路跑完，避免 recorder 还没创建就被清空
     if (pttStartPromise) {
         await pttStartPromise
@@ -892,6 +894,7 @@ async function onVoiceChange(event) {
 
 // ================= 实时模式：接收其他电台对讲 =================
 const liveMode = ref(false)
+const voiceReceiving = ref(false)
 const incoming = reactive({ active: false, name: '', code: '', seconds: 0 })
 
 // ================= 通信方式：数据 / 话音 二选一（与“系统管理 - 报文类型”双向联动） =================
@@ -930,7 +933,7 @@ function setMode(next) {
 onBeforeUnmount(() => clearTimeout(modeSyncTimer))
 
 function toggleLiveMode() {
-    if (isDataMode.value) return
+    if (isDataMode.value || (!liveMode.value && ptt.active)) return
     liveMode.value = !liveMode.value
 }
 
@@ -944,7 +947,7 @@ let incomingSimStream = null // 接听期间的话音音频流
  * 实时模式开启时全屏接听；未开启时仅记入通讯记录。通话时长由后端 durationSeconds 决定。
  */
 async function receiveIncomingCall(payload = {}) {
-    if (incoming.active) return
+    if (incoming.active || voiceReceiving.value || ptt.active || intercom.pending.value) return
     const code = String(payload.code || '').trim()
     if (!code) return
     const caller = props.radios.find(radio => String(radio.code) === code)
@@ -1025,12 +1028,50 @@ async function endIncoming(plannedSeconds) {
 }
 
 watch(volume, (v) => {
+    intercom.setVolume(v)
     if (incomingSimStream) incomingSimStream.updateVolume(v)
 })
 
+const intercom = createIntercom({
+    volume,
+    warn(message, disable) {
+        ElMessage.warning(message)
+        if (disable) liveMode.value = false
+    },
+    onReceive(active) {
+        voiceReceiving.value = active
+        setReceiving(active)
+    },
+    onGrant() {
+        micState.value = 'ready'
+        ptt.active = true
+        setTransmitting(true)
+        ptt.seconds = 0
+        pttStartedAt = performance.now()
+        pttTimer = setInterval(() => {
+            ptt.seconds = Math.floor((performance.now() - pttStartedAt) / 1000)
+            if (ptt.seconds >= PTT_LIMIT) stopTalk()
+        }, 200)
+    },
+    onEnd(granted) {
+        clearInterval(pttTimer)
+        ptt.active = false
+        setTransmitting(false)
+        if (granted) {
+            voiceStats.count++
+            voiceStats.seconds += Math.max(1, Math.round((performance.now() - pttStartedAt) / 1000))
+        }
+    },
+})
+
+watch(isVoiceMode, active => { if (!active) liveMode.value = false })
 watch(liveMode, (on) => {
     setLiveMode(on)
-    if (!on) endIncoming()
+    if (on) intercom.enable()
+    else {
+        intercom.disable()
+        endIncoming()
+    }
 })
 
 // 来电期间同步顶栏“接听中”状态
@@ -1062,7 +1103,7 @@ function handleSpaceDown(event) {
 
 function handleSpaceUp(event) {
     if (event.code !== 'Space') return
-    if (!ptt.active || isTypingTarget(event.target)) return
+    if (!ptt.active && !intercom.pending.value) return
     event.preventDefault()
     stopTalk()
 }
@@ -1072,20 +1113,12 @@ onMounted(() => {
     window.addEventListener('keydown', blockKeydown, true)
     window.addEventListener('keydown', handleSpaceDown)
     window.addEventListener('keyup', handleSpaceUp)
-    // 订阅其他电台的实时话音流：开始置「接收中」，结束恢复
-    unsubscribeVoice = subscribeVoiceStream({
-        onStart: () => setReceiving(true),
-        onStop: () => setReceiving(false),
-    })
 })
 onBeforeUnmount(() => {
     cancelTalk()
-    stopVoiceStream()
-    if (unsubscribeVoice) {
-        unsubscribeVoice()
-        unsubscribeVoice = null
-    }
+    intercom.dispose()
     clearTimeout(squelchTimer)
+    voiceReceiving.value = false
     setReceiving(false)
     setLiveMode(false)
     clearInterval(incomingTimer)

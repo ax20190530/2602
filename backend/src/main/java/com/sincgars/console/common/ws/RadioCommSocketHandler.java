@@ -2,222 +2,259 @@ package com.sincgars.console.common.ws;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sincgars.console.module.message.service.VoiceArchive;
 import com.sincgars.console.module.radio.bridge.RadioBridgeClient;
+import com.sincgars.console.security.JwtUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-import org.springframework.util.StringUtils;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
-import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
+import javax.annotation.PreDestroy;
+import java.io.ByteArrayOutputStream;
+import java.util.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
-/**
- * 电台通讯实时通道处理器：心跳、实时话音帧转发（8 kHz / 8 bit A-law，20 ms/帧）。
- *
- * <p>话音事件保留原有浏览器间实时转发；当 {@code radio.bridge.enabled=true} 时，
- * 同时将 voiceStart/voiceFrame/voiceStop 映射为 C++ 桥接协议（voiceStart/voiceFrame/voiceEnd）
- * 经 {@link RadioBridgeClient} 发往 127.0.0.1:9100，由桥接层解码为 PCM16 并驱动 FPGA 发送。</p>
- */
+/** 单个公共组。浏览器、桥接读线程、断线和超时在同一把锁下顺序变更发话权。 */
 @Component
 public class RadioCommSocketHandler extends TextWebSocketHandler {
-
     private static final Logger log = LoggerFactory.getLogger(RadioCommSocketHandler.class);
-
-    /** 允许转发的话音事件 */
-    private static final Set<String> VOICE_EVENTS = Collections.unmodifiableSet(
-            new HashSet<>(Arrays.asList("voiceStart", "voiceFrame", "voiceStop")));
-
-    /** 单帧 base64 上限：160 字节编码后约 216 字符，留足余量 */
-    private static final int MAX_FRAME_LENGTH = 1024;
-
+    private final ObjectMapper json = new ObjectMapper();
     private final SocketSessionRegistry registry;
-    private final RadioBridgeClient radioBridge;
-    private final ObjectMapper objectMapper = new ObjectMapper();
-    private final ConcurrentHashMap<String, VoiceSession> voiceSessions = new ConcurrentHashMap<>();
-    private final AtomicLong callSeq = new AtomicLong(0);
+    private final RadioBridgeClient bridge;
+    private final JwtUtils jwt;
+    private final VoiceArchive archive;
+    private final ExecutorService saves = Executors.newSingleThreadExecutor();
+    private final Map<WebSocketSession, Member> members = new HashMap<>();
+    private Call active;
+    private boolean bridgeOnline;
 
-    public RadioCommSocketHandler(SocketSessionRegistry registry, RadioBridgeClient radioBridge) {
+    public RadioCommSocketHandler(SocketSessionRegistry registry, RadioBridgeClient bridge,
+                                  JwtUtils jwt, VoiceArchive archive) {
         this.registry = registry;
-        this.radioBridge = radioBridge;
+        this.bridge = bridge;
+        this.jwt = jwt;
+        this.archive = archive;
+        bridge.onRelay(this::receive);
     }
 
-    @Override
-    public void afterConnectionEstablished(WebSocketSession session) {
-        registry.add(session);
+    private static final class Member {
+        final String owner, token;
+        Member(String owner, String token) { this.owner = owner; this.token = token; }
     }
 
-    @Override
-    protected void handleTextMessage(WebSocketSession session, TextMessage message) throws Exception {
-        String raw = message.getPayload();
-        if (raw == null || raw.trim().isEmpty()) {
-            return;
-        }
-        if (raw.contains("\"ping\"")) {
-            session.sendMessage(new TextMessage("{\"type\":\"pong\",\"payload\":" + System.currentTimeMillis() + "}"));
-            return;
-        }
+    private static final class Call {
+        final String id = "ptt-" + UUID.randomUUID();
+        final String request;
+        final WebSocketSession sender;
+        final Map<WebSocketSession, Member> audience;
+        final ByteArrayOutputStream audio = new ByteArrayOutputStream();
+        final long start = System.nanoTime();
+        long lastRx = start;
+        int sent, received;
+        boolean granted, ending, interrupted;
 
-        JsonNode root;
-        try {
-            root = objectMapper.readTree(raw);
-        } catch (Exception e) {
-            return;
+        Call(WebSocketSession sender, String request, Map<WebSocketSession, Member> members) {
+            this.sender = sender;
+            this.request = request;
+            this.audience = new HashMap<>(members);
         }
-        String type = root.path("type").asText("");
-        if (!VOICE_EVENTS.contains(type)) {
-            return;
-        }
-        JsonNode data = root.get("payload");
-        if (data == null || !data.isObject()) {
-            return;
-        }
-        if ("voiceFrame".equals(type) && data.path("frame").asText("").length() > MAX_FRAME_LENGTH) {
-            return;
-        }
+    }
 
-        @SuppressWarnings("unchecked")
-        Map<String, Object> payload = objectMapper.convertValue(data, Map.class);
-        String sessionId = session.getId();
+    @Override public void afterConnectionEstablished(WebSocketSession s) { registry.add(s); }
 
+    @Override public void afterConnectionClosed(WebSocketSession s, CloseStatus status) {
+        leave(s);
+        registry.remove(s);
+    }
+
+    private synchronized void leave(WebSocketSession s) {
+        members.remove(s);
+        if (active == null) return;
+        if (active.sender == s) end(active, true);
+        else active.audience.remove(s);
+    }
+
+    private void error(WebSocketSession s, String request, String message) {
+        Map<String,String> data = new HashMap<>();
+        data.put("request", request);
+        data.put("message", message);
+        registry.send(s, "voiceError", data);
+    }
+
+    @Override protected void handleTextMessage(WebSocketSession s, TextMessage message) throws Exception {
+        JsonNode root = json.readTree(message.getPayload());
+        if (root == null) return;
+        String type = root.path("type").asText();
+        JsonNode p = root.path("payload");
+        if ("ping".equals(type)) {
+            registry.send(s, "pong", System.currentTimeMillis());
+        } else if ("voiceJoin".equals(type)) {
+            String token = p.path("token").asText();
+            try {
+                String owner = VoiceArchive.owner(jwt.parse(token).getId(), p.path("device").asText());
+                if (owner == null) throw new IllegalArgumentException();
+                synchronized (this) {
+                    leave(s);
+                    members.put(s, new Member(owner, token));
+                    registry.send(s, "voiceJoined", bridge.isConnected());
+                }
+            } catch (RuntimeException ex) {
+                leave(s);
+                error(s, "", "实时话音登录已失效，请重新登录");
+            }
+        } else if ("voiceLeave".equals(type)) leave(s);
+        else if (type.startsWith("voice")) transmit(s, type, p);
+    }
+
+    private synchronized void transmit(WebSocketSession s, String type, JsonNode p) {
+        if (!members.containsKey(s)) return;
+        String request = p.path("request").asText();
         if ("voiceStart".equals(type)) {
-            handleVoiceStart(session, sessionId, data, payload);
-        } else if ("voiceFrame".equals(type)) {
-            handleVoiceFrame(session, sessionId, data, payload);
-        } else {
-            handleVoiceStop(session, sessionId, data, payload);
+            if (request.isEmpty() || request.length() > 80) return;
+            if (active != null) { error(s, request, "对讲占用中，请稍后重新按住讲话"); return; }
+            if (!bridge.isConnected()) { error(s, request, "C++ 话音桥接未连接"); return; }
+            Call c = new Call(s, request, members);
+            active = c;
+            bridge.startVoice(c.id, 8000).whenComplete((v, e) -> {
+                if (e != null) fail(c);
+            });
+            return;
+        }
+        Call c = active;
+        if (c == null || c.sender != s || c.ending || !c.request.equals(request)) return;
+        if ("voiceStop".equals(type)) {
+            end(c, p.path("interrupted").asBoolean());
+        } else if ("voiceFrame".equals(type) && c.granted && c.id.equals(p.path("callId").asText())
+                && p.path("seq").asInt(-1) == c.sent) {
+            String frame = p.path("frame").asText();
+            if (decode(frame) == null) return;
+            if (!bridge.sendVoiceFrame(c.id, c.sent++, frame)) fail(c);
+            else if (c.sent == 3000) end(c, false);
         }
     }
 
-    private void handleVoiceStart(WebSocketSession session, String sessionId,
-                                  JsonNode data, Map<String, Object> payload) {
-        String callId = data.path("callId").asText("");
-        if (!StringUtils.hasText(callId)) {
-            callId = "vc-" + sessionId + "-" + callSeq.incrementAndGet();
-        }
-        int sampleRate = data.path("sampleRate").asInt(0);
-        if (sampleRate <= 0) {
-            sampleRate = data.path("rate").asInt(8000);
-        }
-        payload.put("callId", callId);
-        payload.put("sampleRate", sampleRate);
+    private static byte[] decode(String frame) {
+        if (frame.length() != 216) return null;
+        try {
+            byte[] bytes = Base64.getDecoder().decode(frame);
+            return bytes.length == 160 ? bytes : null;
+        } catch (IllegalArgumentException e) { return null; }
+    }
 
-        VoiceSession previous = voiceSessions.put(sessionId, new VoiceSession(callId));
-        if (previous != null) {
-            finishBridgeVoice(previous.callId);
-        }
-        // 保留原有浏览器间实时转发，发送方自己不回显
-        registry.broadcastExcept(session, "voiceStart", payload);
+    private void end(Call c, boolean interrupted) {
+        if (c.ending) return;
+        c.ending = true;
+        c.interrupted = interrupted;
+        c.lastRx = System.nanoTime();
+        if (!bridge.isConnected()) { fail(c); return; }
+        bridge.endVoice(c.id).whenComplete((v, e) -> { if (e != null) fail(c); });
+    }
 
-        if (!radioBridge.isEnabled()) {
-            return;
-        }
-        final String activeCallId = callId;
-        final VoiceSession current = voiceSessions.get(sessionId);
-        CompletableFuture<JsonNode> future = radioBridge.startVoice(callId, sampleRate);
-        future.whenComplete((response, error) -> {
-            if (error == null) {
-                return;
-            }
-            if (current != null) {
-                current.bridgeFailed = true;
-            }
-            String message = errorMessage(error);
-            log.warn("话音开始下发桥接失败 callId={}: {}", activeCallId, message);
-            broadcastBridgeError("voiceStart", activeCallId, message);
+    private void listeners(Call c, String type, Object payload) {
+        c.audience.forEach((s, m) -> {
+            if (s != c.sender && !m.owner.equals(c.audience.get(c.sender).owner)) registry.send(s, type, payload);
         });
     }
 
-    private void handleVoiceFrame(WebSocketSession session, String sessionId,
-                                  JsonNode data, Map<String, Object> payload) {
-        VoiceSession state = voiceSessions.get(sessionId);
-        String callId = state != null ? state.callId : data.path("callId").asText("");
-        if (StringUtils.hasText(callId)) {
-            payload.put("callId", callId);
-        }
-        registry.broadcastExcept(session, "voiceFrame", payload);
-
-        if (state == null || state.bridgeFailed || !radioBridge.isEnabled()) {
-            return;
-        }
-        String frame = data.path("frame").asText("");
-        if (frame.isEmpty()) {
-            return;
-        }
-        radioBridge.sendVoiceFrame(state.callId, data.path("seq").asInt(0), frame);
-    }
-
-    private void handleVoiceStop(WebSocketSession session, String sessionId,
-                                 JsonNode data, Map<String, Object> payload) {
-        VoiceSession state = voiceSessions.remove(sessionId);
-        String callId = state != null ? state.callId : data.path("callId").asText("");
-        if (StringUtils.hasText(callId)) {
-            payload.put("callId", callId);
-        }
-        registry.broadcastExcept(session, "voiceStop", payload);
-        if (state != null) {
-            finishBridgeVoice(state.callId);
-        }
-    }
-
-    /** 通知桥接结束本次话音会话，并把桥接回执广播给在线客户端 */
-    private void finishBridgeVoice(String callId) {
-        if (!radioBridge.isEnabled()) {
-            return;
-        }
-        radioBridge.endVoice(callId).whenComplete((response, error) -> {
-            if (error != null) {
-                String message = errorMessage(error);
-                log.warn("话音结束下发桥接失败 callId={}: {}", callId, message);
-                broadcastBridgeError("voiceEnd", callId, message);
+    private synchronized void receive(JsonNode node) {
+        Call c = active;
+        if (c == null || !c.id.equals(node.path("callId").asText())) return;
+        switch (node.path("type").asText()) {
+            case "rxVoiceStart":
+                if (c.granted || c.ending) return;
+                c.granted = true;
+                Map<String,String> grant = new HashMap<>();
+                grant.put("request", c.request);
+                grant.put("callId", c.id);
+                registry.send(c.sender, "voiceGranted", grant);
+                listeners(c, "voiceStart", node);
+                break;
+            case "rxVoiceFrame":
+                if (!c.granted || c.received >= c.sent || node.path("seq").asInt(-1) != c.received) return;
+                byte[] raw = decode(node.path("frame").asText());
+                if (raw == null) return;
+                c.audio.write(raw, 0, raw.length);
+                c.received++;
+                listeners(c, "voiceFrame", node);
+                break;
+            case "rxVoiceEnd":
+                if (!c.ending || c.received != c.sent || node.path("frames").asInt(-1) != c.sent) fail(c);
+                else finish(c);
                 return;
+            default: return;
+        }
+        c.lastRx = System.nanoTime();
+    }
+
+    private synchronized void fail(Call c) {
+        if (active != c) return;
+        c.interrupted = true;
+        c.audience.keySet().forEach(s -> error(s, c.request, "C++ 话音回传中断，请检查桥接后重试"));
+        finish(c);
+    }
+
+    private void finish(Call c) {
+        active = null;
+        Map<String,Object> stop = new HashMap<>();
+        stop.put("callId", c.id);
+        stop.put("request", c.request);
+        stop.put("interrupted", c.interrupted);
+        c.audience.keySet().forEach(s -> registry.send(s, "voiceStop", stop));
+        log.info("公共对讲 {} 下发 {} 帧，回传 {} 帧，中断 {}", c.id, c.sent, c.received, c.interrupted);
+        if (c.received == 0) return;
+        saves.execute(() -> {
+            try {
+                Set<String> owners = new HashSet<>();
+                c.audience.values().forEach(m -> owners.add(m.owner));
+                Map<String, String> ids = archive.save(c.id, c.audio.toByteArray(), c.audience.get(c.sender).owner, owners, c.interrupted);
+                c.audience.forEach((s, m) -> {
+                    Map<String,String> record = new HashMap<>();
+                    record.put("callId", c.id);
+                    record.put("id", ids.get(m.owner));
+                    registry.send(s, "voiceSaved", record);
+                });
+            } catch (Exception e) {
+                log.error("对讲录音保存失败 {}", c.id, e);
+                c.audience.keySet().forEach(s -> registry.send(s, "voiceSaveError", "对讲录音保存失败"));
             }
-            registry.broadcast("voiceResult", objectMapper.convertValue(response, Map.class));
         });
     }
 
-    private void broadcastBridgeError(String stage, String callId, String message) {
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("stage", stage);
-        payload.put("callId", callId);
-        payload.put("message", message);
-        registry.broadcast("bridgeError", payload);
+    @Scheduled(fixedDelay = 250)
+    public synchronized void watchdog() {
+        boolean online = bridge.isConnected();
+        if (bridgeOnline != online) {
+            bridgeOnline = online;
+            members.keySet().forEach(s -> registry.send(s, "voiceBridge", online));
+        }
+        Call c = active;
+        if (c == null) return;
+        long now = System.nanoTime();
+        if (!online || now - c.lastRx > 2500000000L) fail(c);
+        else if (!c.ending && now - c.start >= 60000000000L) end(c, false);
     }
 
-    private static String errorMessage(Throwable error) {
-        Throwable cause = error;
-        while (cause.getCause() != null) {
-            cause = cause.getCause();
-        }
-        return cause.getMessage() != null ? cause.getMessage() : "电台桥接调用失败";
+    @Scheduled(fixedDelay = 15000)
+    public synchronized void checkMembership() {
+        new HashMap<>(members).forEach((s, m) -> {
+            try { jwt.parse(m.token); }
+            catch (RuntimeException ex) { leave(s); error(s, "", "登录已失效，请重新登录"); }
+        });
     }
 
-    @Override
-    public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
-        VoiceSession state = voiceSessions.remove(session.getId());
-        if (state != null) {
-            finishBridgeVoice(state.callId);
+    @PreDestroy public synchronized void shutdown() {
+        if (active != null) {
+            active.interrupted = true;
+            finish(active);
         }
-        registry.remove(session);
-    }
-
-    /** 每个浏览器会话当前进行中的话音会话（映射桥接端 callId） */
-    private static final class VoiceSession {
-        private final String callId;
-        private volatile boolean bridgeFailed = false;
-
-        private VoiceSession(String callId) {
-            this.callId = callId;
-        }
+        saves.shutdown();
+        try { saves.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
     }
 }

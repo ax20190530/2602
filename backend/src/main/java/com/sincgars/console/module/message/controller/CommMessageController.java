@@ -7,6 +7,7 @@ import com.sincgars.console.module.message.dto.CallRecordRequest;
 import com.sincgars.console.module.message.dto.MessageQuery;
 import com.sincgars.console.module.message.dto.MessageSendRequest;
 import com.sincgars.console.module.message.entity.CommMessage;
+import com.sincgars.console.module.message.service.VoiceArchive;
 import com.sincgars.console.module.message.service.CommMessageService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -32,7 +33,15 @@ public class CommMessageController {
 
     private final CommMessageService commMessageService;
 
-    public CommMessageController(CommMessageService commMessageService) {
+    private final VoiceArchive archive;
+
+    @GetMapping(value = "/voice/{call}", produces = "audio/wav")
+    public org.springframework.http.ResponseEntity<byte[]> recording(@PathVariable String call) {
+        return org.springframework.http.ResponseEntity.ok().header("Cache-Control", "private, no-store").body(archive.read(call));
+    }
+
+    public CommMessageController(CommMessageService commMessageService, VoiceArchive archive) {
+        this.archive = archive;
         this.commMessageService = commMessageService;
     }
 

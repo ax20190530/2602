@@ -61,6 +61,12 @@ public class RadioBridgeClient {
         return thread;
     });
 
+    private volatile java.util.function.Consumer<JsonNode> relayListener = node -> {};
+
+    public void onRelay(java.util.function.Consumer<JsonNode> listener) {
+        relayListener = listener;
+    }
+
     private volatile Socket socket;
     private volatile BufferedWriter writer;
     private volatile boolean connected = false;
@@ -131,6 +137,7 @@ public class RadioBridgeClient {
     public CompletableFuture<JsonNode> startVoice(String callId, int sampleRate) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("type", "voiceStart");
+        body.put("relay", "group");
         body.put("callId", callId);
         body.put("sampleRate", sampleRate);
         return requestAsync(body);
@@ -147,6 +154,7 @@ public class RadioBridgeClient {
         }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("type", "voiceFrame");
+        body.put("relay", "group");
         body.put("callId", callId);
         body.put("seq", seq);
         body.put("frame", frameBase64);
@@ -162,6 +170,7 @@ public class RadioBridgeClient {
     public CompletableFuture<JsonNode> endVoice(String callId) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("type", "voiceEnd");
+        body.put("relay", "group");
         body.put("callId", callId);
         return requestAsync(body);
     }
@@ -310,6 +319,11 @@ public class RadioBridgeClient {
 
     /** 处理桥接端主动上报的接收事件：C++/FPGA → 后台 → 前端 WebSocket */
     private boolean handleAsyncEvent(String type, JsonNode node) {
+        // 组内话音只交仲裁器，绝不进入模拟来电的全量广播。
+        if ("group".equals(node.path("relay").asText()) || node.path("callId").asText().startsWith("ptt-")) {
+            relayListener.accept(node);
+            return true;
+        }
         if ("rxData".equals(type)) {
             handleRxData(node);
             return true;
@@ -468,7 +482,7 @@ public class RadioBridgeClient {
         envelope.put("id", id);
         pending.put(id, future);
         try {
-            ensureConnected();
+            if (!"group".equals(body.get("relay"))) ensureConnected();
             writeLine(envelope);
         } catch (IOException e) {
             pending.remove(id);
