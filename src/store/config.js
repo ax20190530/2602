@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import { reactive, ref } from "vue";
 import { socket } from "@/utils/socket";
+import { resolveRuntimeHost, resolveRuntimeUrl } from "@/api/config";
 import dayjs from "dayjs";
 import {
   getNetworkConfig as getNetworkConfigApi,
@@ -146,17 +147,14 @@ export const useConfigStore = defineStore("config", () => {
         .json()
         .then((res) => {
           sysConfig.value = res;
-          socket.connect(`${res.baseUrlWs}/socket`);
+          socket.connect(`${resolveRuntimeUrl(res.baseUrlWs)}/socket`);
           socket.on("message", handleRealTimeData);
           socket.on("system_error", handleSystemError);
           // 地图全局地址服务路径
+          const mapHost = resolveRuntimeHost(res.mapAddressIp || window.location.hostname);
           window.apiConfig = {
-            mapUrlV: `http://${
-              res.mapAddressIp || window.location.hostname
-            }:7050/v10`,
-            mapUrlS: `http://${
-              res.mapAddressIp || window.location.hostname
-            }:7050/s10`,
+            mapUrlV: `http://${mapHost}:7050/v10`,
+            mapUrlS: `http://${mapHost}:7050/s10`,
           };
           resolve();
           // 防止内存泄漏

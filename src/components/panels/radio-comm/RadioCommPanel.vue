@@ -717,6 +717,12 @@ onMounted(async () => {
         // 按 type 分发：audio 走 receiveCall，其它类型统一走 receiveMessage
         if (payload.type === 'audio') {
             receiveCall(payload)
+            // C++ 桥接上传的本地 wav 自带可播放音频源：尝试自动播放，被浏览器策略拦截时仍可点列表播放
+            if (payload.autoPlay && payload.src) {
+                const audio = new Audio(payload.src)
+                const result = audio.play()
+                if (result?.catch) result.catch(() => {})
+            }
             return
         }
         receiveMessage(payload)

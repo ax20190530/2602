@@ -254,6 +254,7 @@ import { useComposerBridge } from '@/composables/useComposerBridge.js'
 import { useVolume } from '@/composables/useVolume.js'
 import { useConfigStore } from '@/store/config.js'
 import { toErrorMessage } from '@/api/http'
+import { sendRadioVoiceFile } from '@/api/radioComm'
 import { playSimulatedSpeechStream, renderSimulatedSpeech } from '@/utils/simulatedVoice.js'
 import { startVoiceStream, stopVoiceStream, subscribeVoiceStream } from './voice-stream'
 
@@ -862,6 +863,31 @@ function pcmToWavBlob(buffer, sampleRate = 16000) {
     return new Blob([header, buffer], { type: 'audio/wav' })
 }
 
+// ArrayBuffer → Base64（分块转二进制字符串，避免大文件参数过多导致栈溢出）
+function arrayBufferToBase64(buffer) {
+    const bytes = new Uint8Array(buffer)
+    const chunkSize = 0x2000
+    let binary = ''
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize))
+    }
+    return btoa(binary)
+}
+
+// 上传的话音文件同步给后台 → C++ 桥接：打印前 100 字节并保存原始 .wav 文件
+async function syncVoiceFileToBridge(file, buffer) {
+    try {
+        const bytes = buffer || await file.arrayBuffer()
+        await sendRadioVoiceFile({
+            fileName: file.name,
+            payload: arrayBufferToBase64(bytes),
+        })
+    } catch (error) {
+        console.warn('[voice] 话音文件下发桥接失败', error)
+        ElMessage.warning(`话音已发送，${toErrorMessage(error, '话音文件下发桥接失败')}`)
+    }
+}
+
 async function onVoiceChange(event) {
     const file = event.target.files?.[0]
     event.target.value = ''
@@ -870,15 +896,19 @@ async function onVoiceChange(event) {
     const isPcm = /\.pcm$/i.test(file.name)
     let src = ''
     let duration = 0
+    let fileBuffer = null
     if (isPcm) {
-        const buffer = await file.arrayBuffer()
-        duration = buffer.byteLength / 32000
-        src = URL.createObjectURL(pcmToWavBlob(buffer))
+        fileBuffer = await file.arrayBuffer()
+        duration = fileBuffer.byteLength / 32000
+        src = URL.createObjectURL(pcmToWavBlob(fileBuffer))
     } else {
         src = URL.createObjectURL(file)
         const info = await withTimeout(loadAudioDuration(src), null)
         duration = info?.duration || 0
     }
+
+    // 不阻塞本地记录与提示：后台异步下发给 C++ 桥接
+    syncVoiceFileToBridge(file, fileBuffer)
 
     emit('media', {
         type: 'audio',

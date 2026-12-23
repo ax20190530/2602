@@ -8,6 +8,8 @@ import com.sincgars.console.module.radio.bridge.RadioBridgeClient;
 import com.sincgars.console.module.radio.bridge.RadioBridgeProperties;
 import com.sincgars.console.module.radio.dto.RadioDataRequest;
 import com.sincgars.console.module.radio.dto.RadioDataResult;
+import com.sincgars.console.module.radio.dto.RadioVoiceFileRequest;
+import com.sincgars.console.module.radio.dto.RadioVoiceFileResult;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.slf4j.Logger;
@@ -70,6 +72,36 @@ public class RadioBridgeController {
         } catch (IOException ex) {
             log.warn("电台数据下发失败: {}", ex.getMessage());
             return R.fail(ResultCode.SERVER_ERROR, "电台数据下发失败：" + ex.getMessage());
+        }
+    }
+
+    @Operation(summary = "上传前台话音文件到桥接",
+            description = "把前台选择的话音文件（Base64）转发给 C++ 桥接，桥接端打印前 100 字节并按原格式保存")
+    @PostMapping("/voice-file")
+    public R<RadioVoiceFileResult> sendVoiceFile(@Valid @RequestBody RadioVoiceFileRequest request) {
+        String payload = request.getPayload().trim();
+        byte[] bytes;
+        try {
+            bytes = Base64.getDecoder().decode(payload);
+        } catch (IllegalArgumentException ex) {
+            return R.fail(ResultCode.BAD_REQUEST, "payload 不是合法的 Base64 字符串");
+        }
+        if (bytes.length == 0) {
+            return R.fail(ResultCode.BAD_REQUEST, "话音文件内容为空");
+        }
+        try {
+            JsonNode response = radioBridge.sendVoiceFile(request.getFileName().trim(), payload);
+            RadioVoiceFileResult result = new RadioVoiceFileResult();
+            result.setForwarded(true);
+            result.setFileName(response.path("fileName").asText(request.getFileName().trim()));
+            result.setBytes(response.path("bytes").asInt(bytes.length));
+            result.setFirst100Hex(response.path("first100Hex").asText(""));
+            result.setFirst100Ascii(response.path("first100Ascii").asText(""));
+            result.setSavedPath(response.path("savedPath").asText(""));
+            return R.ok(result);
+        } catch (IOException ex) {
+            log.warn("电台话音文件下发失败: {}", ex.getMessage());
+            return R.fail(ResultCode.SERVER_ERROR, "电台话音文件下发失败：" + ex.getMessage());
         }
     }
 

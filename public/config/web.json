@@ -1,10 +1,10 @@
 {
-  "apiBaseUrl": "http://127.0.0.1:7070",
+  "apiBaseUrl": "http://192.168.0.109:7070",
   "apiKey": "",
   "apiTimeout": 8000,
-  "socketIp": "127.0.0.1",
-  "mapAddressIp": "127.0.0.1",
-  "baseUrlWs": "ws://127.0.0.1:7070",
+  "socketIp": "192.168.0.109",
+  "mapAddressIp": "192.168.0.109",
+  "baseUrlWs": "ws://192.168.0.109:7070",
   "socketPort": "7070",
   "isShowCWideDots": false,
   "timeout": 5000

@@ -25,12 +25,42 @@ export const apiConfig = { ...DEFAULT_API_CONFIG }
 
 const CONFIG_URL = '/config/web.json'
 
+function isLoopbackHost(host) {
+  return host === 'localhost' || host === '127.0.0.1' || host === '[::1]'
+}
+
+/**
+ * web.json 中后端地址写的是本机占位地址（127.0.0.1/localhost）时，
+ * 如果页面本身是通过局域网 IP 或域名打开的，则自动替换为当前页面主机名，
+ * 避免服务端 IP 变化后其它电脑仍访问自己的 127.0.0.1。
+ */
+export function resolveRuntimeHost(host) {
+  if (!host || typeof window === 'undefined') return host
+  const pageHost = window.location.hostname
+  if (!pageHost || isLoopbackHost(pageHost)) return host
+  return isLoopbackHost(String(host)) ? pageHost : host
+}
+
+export function resolveRuntimeUrl(value) {
+  if (!value || typeof window === 'undefined') return value
+  const pageHost = window.location.hostname
+  if (!pageHost || isLoopbackHost(pageHost)) return String(value)
+  try {
+    const url = new URL(String(value))
+    if (!isLoopbackHost(url.hostname)) return String(value)
+    url.hostname = pageHost
+    return url.toString().replace(/\/$/, '')
+  } catch (err) {
+    return String(value)
+  }
+}
+
 /** 把运行期配置合并进 apiConfig（同时兼容旧的 baseUrlWs / timeout 字段） */
 export function applyRuntimeConfig(raw = {}) {
   const base = raw.apiBaseUrl || raw.baseUrl
-  if (base) apiConfig.apiBaseUrl = String(base).replace(/\/+$/, '')
+  if (base) apiConfig.apiBaseUrl = resolveRuntimeUrl(String(base)).replace(/\/+$/, '')
 
-  if (raw.baseUrlWs) apiConfig.baseUrlWs = String(raw.baseUrlWs).replace(/\/+$/, '')
+  if (raw.baseUrlWs) apiConfig.baseUrlWs = resolveRuntimeUrl(String(raw.baseUrlWs)).replace(/\/+$/, '')
 
   if (typeof raw.apiKey === 'string') apiConfig.apiKey = raw.apiKey
 

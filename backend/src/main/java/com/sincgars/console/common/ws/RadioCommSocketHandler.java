@@ -116,13 +116,12 @@ public class RadioCommSocketHandler extends TextWebSocketHandler {
         if (previous != null) {
             finishBridgeVoice(previous.callId);
         }
-        // 保留原有浏览器间实时转发，发送方自己不回显
-        registry.broadcastExcept(session, "voiceStart", payload);
-
         if (!radioBridge.isEnabled()) {
             return;
         }
         final String activeCallId = callId;
+        // 记录发送方 A 的会话 ID：C++ 原样回推话音时只广播给除 A 外的在线会话
+        radioBridge.registerVoiceOrigin(callId, sessionId);
         final VoiceSession current = voiceSessions.get(sessionId);
         CompletableFuture<JsonNode> future = radioBridge.startVoice(callId, sampleRate);
         future.whenComplete((response, error) -> {
@@ -132,6 +131,7 @@ public class RadioCommSocketHandler extends TextWebSocketHandler {
             if (current != null) {
                 current.bridgeFailed = true;
             }
+            radioBridge.unregisterVoiceOrigin(activeCallId);
             String message = errorMessage(error);
             log.warn("话音开始下发桥接失败 callId={}: {}", activeCallId, message);
             broadcastBridgeError("voiceStart", activeCallId, message);
@@ -141,12 +141,6 @@ public class RadioCommSocketHandler extends TextWebSocketHandler {
     private void handleVoiceFrame(WebSocketSession session, String sessionId,
                                   JsonNode data, Map<String, Object> payload) {
         VoiceSession state = voiceSessions.get(sessionId);
-        String callId = state != null ? state.callId : data.path("callId").asText("");
-        if (StringUtils.hasText(callId)) {
-            payload.put("callId", callId);
-        }
-        registry.broadcastExcept(session, "voiceFrame", payload);
-
         if (state == null || state.bridgeFailed || !radioBridge.isEnabled()) {
             return;
         }
@@ -154,17 +148,13 @@ public class RadioCommSocketHandler extends TextWebSocketHandler {
         if (frame.isEmpty()) {
             return;
         }
+        // 不再由后端直转 B：帧先下发 C++，由 C++ 原样回推 rxVoiceFrame 后再广播给除 A 外会话
         radioBridge.sendVoiceFrame(state.callId, data.path("seq").asInt(0), frame);
     }
 
     private void handleVoiceStop(WebSocketSession session, String sessionId,
                                  JsonNode data, Map<String, Object> payload) {
         VoiceSession state = voiceSessions.remove(sessionId);
-        String callId = state != null ? state.callId : data.path("callId").asText("");
-        if (StringUtils.hasText(callId)) {
-            payload.put("callId", callId);
-        }
-        registry.broadcastExcept(session, "voiceStop", payload);
         if (state != null) {
             finishBridgeVoice(state.callId);
         }
@@ -176,6 +166,7 @@ public class RadioCommSocketHandler extends TextWebSocketHandler {
             return;
         }
         radioBridge.endVoice(callId).whenComplete((response, error) -> {
+            radioBridge.unregisterVoiceOrigin(callId);
             if (error != null) {
                 String message = errorMessage(error);
                 log.warn("话音结束下发桥接失败 callId={}: {}", callId, message);

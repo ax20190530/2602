@@ -41,17 +41,28 @@ public class SocketSessionRegistry {
      * 广播事件，报文格式与前端 socket 工具约定一致：{ "type": "...", "payload": {...} }
      */
     public void broadcast(String type, Object payload) {
-        doBroadcast(null, type, payload);
+        doBroadcast((String) null, type, payload);
     }
 
     /**
      * 广播给除 origin 之外的所有连接（实时话音流转发使用，避免回声）
      */
     public void broadcastExcept(WebSocketSession origin, String type, Object payload) {
-        doBroadcast(origin, type, payload);
+        doBroadcast(origin != null ? origin.getId() : null, type, payload);
+    }
+
+    /**
+     * 按会话 ID 排除发送方广播（C++ 回环话音转发给除 A 外的在线会话）
+     */
+    public void broadcastExcept(String originSessionId, String type, Object payload) {
+        doBroadcast(originSessionId, type, payload);
     }
 
     private void doBroadcast(WebSocketSession origin, String type, Object payload) {
+        doBroadcast(origin != null ? origin.getId() : null, type, payload);
+    }
+
+    private void doBroadcast(String originSessionId, String type, Object payload) {
         if (sessions.isEmpty()) {
             return;
         }
@@ -67,7 +78,7 @@ public class SocketSessionRegistry {
         }
         TextMessage message = new TextMessage(text);
         sessions.forEach(session -> {
-            if (session == origin) {
+            if (originSessionId != null && originSessionId.equals(session.getId())) {
                 return;
             }
             try {

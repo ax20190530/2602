@@ -19,6 +19,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -52,6 +53,8 @@ public class RadioBridgeClient {
     private final SocketSessionRegistry registry;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final ConcurrentHashMap<String, RxVoiceSession> rxVoiceSessions = new ConcurrentHashMap<>();
+    /** 话音 callId → 发送方 A 的 WebSocket 会话 ID：C++ 回环广播时排除 A 自己 */
+    private final ConcurrentHashMap<String, String> voiceOrigins = new ConcurrentHashMap<>();
     private final Object writeLock = new Object();
     private final AtomicLong requestId = new AtomicLong(0);
     private final ConcurrentHashMap<Long, CompletableFuture<JsonNode>> pending = new ConcurrentHashMap<>();
@@ -128,6 +131,19 @@ public class RadioBridgeClient {
         return request(body);
     }
 
+    /** 记录一次话音发送的源 WebSocket 会话，供 C++ 回环广播时排除回声 */
+    public void registerVoiceOrigin(String callId, String sessionId) {
+        if (StringUtils.hasText(callId) && StringUtils.hasText(sessionId)) {
+            voiceOrigins.put(callId, sessionId);
+        }
+    }
+
+    public void unregisterVoiceOrigin(String callId) {
+        if (StringUtils.hasText(callId)) {
+            voiceOrigins.remove(callId);
+        }
+    }
+
     public CompletableFuture<JsonNode> startVoice(String callId, int sampleRate) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("type", "voiceStart");
@@ -157,6 +173,17 @@ public class RadioBridgeClient {
             log.debug("话音帧写入桥接失败: {}", e.getMessage());
             return false;
         }
+    }
+
+    /**
+     * 上传前台话音文件到桥接：桥接端打印前 100 字节，并把原始文件按原格式保存到本地。
+     */
+    public JsonNode sendVoiceFile(String fileName, String base64Payload) throws IOException {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("type", "voiceFile");
+        body.put("fileName", fileName);
+        body.put("payload", base64Payload);
+        return request(body);
     }
 
     public CompletableFuture<JsonNode> endVoice(String callId) {
@@ -326,6 +353,10 @@ public class RadioBridgeClient {
             handleRxVoiceEnd(node);
             return true;
         }
+        if ("rxVoiceFile".equals(type)) {
+            handleRxVoiceFile(node);
+            return true;
+        }
         return false;
     }
 
@@ -361,7 +392,7 @@ public class RadioBridgeClient {
         payload.put("code", code);
         payload.put("callId", callId);
         payload.put("sampleRate", 8000);
-        registry.broadcast("voiceStart", payload);
+        broadcastRxVoice(callId, "voiceStart", payload);
         log.info("电台桥接上传话音开始 callId={} code={}", callId, code);
     }
 
@@ -383,7 +414,7 @@ public class RadioBridgeClient {
         payload.put("callId", callId);
         payload.put("seq", node.path("seq").asInt(0));
         payload.put("frame", frame);
-        registry.broadcast("voiceFrame", payload);
+        broadcastRxVoice(callId, "voiceFrame", payload);
     }
 
     private void handleRxVoiceEnd(JsonNode node) {
@@ -396,7 +427,7 @@ public class RadioBridgeClient {
         stop.put("from", name);
         stop.put("code", code);
         stop.put("callId", callId);
-        registry.broadcast("voiceStop", stop);
+        broadcastRxVoice(callId, "voiceStop", stop);
 
         int frames = session != null ? session.frames : 0;
         int durationMs = node.path("durationMs").asInt(frames * 20);
@@ -412,8 +443,72 @@ public class RadioBridgeClient {
         audio.put("mime", "audio/wav");
         audio.put("direction", "receive");
         audio.put("sentAt", LocalDateTime.now().toString());
-        registry.broadcast("radioComm", audio);
+        broadcastRxVoice(callId, "radioComm", audio);
+        voiceOrigins.remove(callId);
         log.info("电台桥接上传话音结束 callId={} frames={} duration={}", callId, frames, duration);
+    }
+
+    /** 按 callId 对应的发送方会话排除 A，广播给所有其它在线会话；无来源时全量广播 */
+    private void broadcastRxVoice(String callId, String type, Map<String, Object> payload) {
+        String originSessionId = StringUtils.hasText(callId) ? voiceOrigins.get(callId) : null;
+        if (StringUtils.hasText(originSessionId)) {
+            registry.broadcastExcept(originSessionId, type, payload);
+        } else {
+            registry.broadcast(type, payload);
+        }
+    }
+
+    /** 处理桥接端上传的本地话音文件：转为前台可直接播放的 data URL 话音记录并广播 */
+    private void handleRxVoiceFile(JsonNode node) {
+        String fileName = node.path("fileName").asText("voice.wav");
+        String payload = node.path("payload").asText("").trim();
+        if (!StringUtils.hasText(payload) || payload.length() > 32 * 1024 * 1024) {
+            log.warn("电台桥接上传话音文件无效或过大: fileName={} payloadLength={}",
+                    fileName, payload.length());
+            return;
+        }
+        byte[] audioBytes;
+        try {
+            audioBytes = Base64.getDecoder().decode(payload);
+        } catch (IllegalArgumentException e) {
+            log.warn("电台桥接上传话音文件 Base64 非法: fileName={}", fileName);
+            return;
+        }
+        if (audioBytes.length == 0) {
+            return;
+        }
+        String code = radioCode(node);
+        String name = radioName(node, code);
+        int durationMs = node.path("durationMs").asInt(0);
+        int seconds = Math.max(1, (int) Math.ceil(durationMs / 1000.0));
+        String duration = String.format("%02d:%02d", seconds / 60, seconds % 60);
+        String mime = node.path("mime").asText("audio/wav");
+        if (!StringUtils.hasText(mime)) {
+            mime = "audio/wav";
+        }
+
+        Map<String, Object> audio = new LinkedHashMap<>();
+        audio.put("code", code);
+        audio.put("name", name);
+        audio.put("type", "audio");
+        audio.put("content", "话音文件 · " + fileName);
+        audio.put("duration", duration);
+        audio.put("size", formatFileSize(audioBytes.length));
+        audio.put("mime", mime);
+        audio.put("direction", "receive");
+        audio.put("sentAt", LocalDateTime.now().toString());
+        audio.put("src", "data:" + mime + ";base64," + payload);
+        audio.put("autoPlay", Boolean.TRUE);
+        registry.broadcast("radioComm", audio);
+        log.info("电台桥接上传话音文件已推送到前台 fileName={} bytes={} duration={}",
+                fileName, audioBytes.length, duration);
+    }
+
+    private static String formatFileSize(int bytes) {
+        if (bytes < 1024 * 1024) {
+            return Math.max(1, Math.round(bytes / 1024.0f)) + " KB";
+        }
+        return String.format("%.1f MB", bytes / (1024.0 * 1024.0));
     }
 
     private static String radioCode(JsonNode node) {

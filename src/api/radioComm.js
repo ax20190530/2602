@@ -74,6 +74,16 @@ export function sendRadioData(data) {
     return request({ url: '/radio/data', method: 'post', data })
 }
 
+/**
+ * 上传前台话音文件到 C++ 桥接 POST /radio/voice-file
+ * 桥接端会打印文件前 100 字节，并按原文件名/原格式保存到本地。
+ * @param {{fileName:string, payload:string}} data payload 为文件内容 Base64
+ * @returns {Promise<{forwarded:boolean, fileName:string, bytes:number, first100Hex:string, first100Ascii:string, savedPath:string}>}
+ */
+export function sendRadioVoiceFile(data) {
+    return request({ url: '/radio/voice-file', method: 'post', data })
+}
+
 /** 电台桥接状态 GET /radio/status */
 export function radioBridgeStatus() {
     return request({ url: '/radio/status' })
