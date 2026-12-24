@@ -63,7 +63,9 @@ function createHttp() {
 
   instance.interceptors.request.use((cfg) => {
     const isFormData = typeof FormData !== 'undefined' && cfg.data instanceof FormData
-    if (cfg.data !== undefined && cfg.data !== null && !isFormData) {
+    if (typeof Blob !== 'undefined' && cfg.data instanceof Blob) {
+      cfg.headers['Content-Type'] = 'application/octet-stream'
+    } else if (cfg.data !== undefined && cfg.data !== null && !isFormData) {
       cfg.headers['Content-Type'] = 'application/json'
     }
     // 除登录接口外，所有请求自动附加 JWT
@@ -164,5 +166,23 @@ export async function fetchRecording(path) {
   if (!/^\/messages\/voice\/ptt-[a-f0-9-]+$/.test(path)) throw new Error('录音地址无效')
   const { data } = await getHttp().get(path, { responseType: 'blob', headers: { Accept: 'audio/wav, application/json' } })
   if (!data.type.startsWith('audio/') || data.size <= 44) throw new Error('录音不可用或无权限')
+  return data
+}
+
+export async function uploadAttachment(type, file, duration) {
+  try {
+    const res = await getHttp().post('/messages/attachments', file, {
+      params: { type, name: file.name, duration }, timeout: 0,
+    })
+    return unwrap(res.data)
+  } catch (error) {
+    throw normalizeError(error)
+  }
+}
+
+export async function fetchAttachment(path) {
+  if (!/^\/messages\/attachments\/[a-f0-9-]{36}$/.test(path)) throw new Error('附件地址无效')
+  const { data } = await getHttp().get(path, { responseType: 'blob', timeout: 0 })
+  if (data.type !== 'application/octet-stream') throw new Error('附件不存在或无权访问')
   return data
 }

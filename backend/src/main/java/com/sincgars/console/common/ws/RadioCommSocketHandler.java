@@ -31,6 +31,27 @@ public class RadioCommSocketHandler extends TextWebSocketHandler {
     private final VoiceArchive archive;
     private final ExecutorService saves = Executors.newSingleThreadExecutor();
     private final Map<WebSocketSession, Member> members = new HashMap<>();
+    // 数据收件端独立于实时话音开关。
+    private final Map<WebSocketSession, Member> inboxes = new HashMap<>();
+
+    public synchronized Map<WebSocketSession, String> recipients() {
+        Map<WebSocketSession, String> snapshot = new HashMap<>();
+        inboxes.forEach((s, m) -> {
+            if (!s.isOpen()) return;
+            try { jwt.parse(m.token); snapshot.put(s, m.owner); }
+            catch (RuntimeException expired) { /* 登录过期不再投递 */ }
+        });
+        return snapshot;
+    }
+
+    public synchronized void deliver(Map<WebSocketSession, String> recipients, Map<String, String> ids) {
+        recipients.forEach((s, owner) -> {
+            Member current = inboxes.get(s);
+            if (current != null && current.owner.equals(owner))
+                registry.send(s, "attachmentSaved", Collections.singletonMap("id", ids.get(owner)));
+        });
+    }
+
     private Call active;
     private boolean bridgeOnline;
 
@@ -69,6 +90,7 @@ public class RadioCommSocketHandler extends TextWebSocketHandler {
     @Override public void afterConnectionEstablished(WebSocketSession s) { registry.add(s); }
 
     @Override public void afterConnectionClosed(WebSocketSession s, CloseStatus status) {
+        synchronized (this) { inboxes.remove(s); }
         leave(s);
         registry.remove(s);
     }
@@ -94,6 +116,18 @@ public class RadioCommSocketHandler extends TextWebSocketHandler {
         JsonNode p = root.path("payload");
         if ("ping".equals(type)) {
             registry.send(s, "pong", System.currentTimeMillis());
+        } else if ("attachmentLeave".equals(type)) {
+            synchronized (this) { inboxes.remove(s); }
+        } else if ("attachmentJoin".equals(type)) {
+            String token = p.path("token").asText();
+            synchronized (this) {
+                inboxes.remove(s);
+                try {
+                    String owner = VoiceArchive.owner(jwt.parse(token).getId(), p.path("device").asText());
+                    if (owner != null) inboxes.put(s, new Member(owner, token));
+                } catch (RuntimeException expired) { /* 保持未注册 */ }
+                registry.send(s, "attachmentJoined", inboxes.containsKey(s));
+            }
         } else if ("voiceJoin".equals(type)) {
             String token = p.path("token").asText();
             try {

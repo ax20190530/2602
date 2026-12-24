@@ -42,7 +42,7 @@ public class VoiceArchive {
         } catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
     }
 
-    private static String current() {
+    public static String current() {
         ServletRequestAttributes a = (ServletRequestAttributes) RequestContextHolder.getRequestAttributes();
         if (a == null || UserContext.get() == null) return null;
         return owner(UserContext.get().getId(), a.getRequest().getHeader("X-Voice-Device"));
@@ -51,7 +51,7 @@ public class VoiceArchive {
     public static LambdaQueryWrapper<CommMessage> visible() {
         String terminal = current();
         return Wrappers.<CommMessage>lambdaQuery().and(q -> {
-            q.notLikeRight(CommMessage::getMsgNo, "PTT-");
+            q.notLikeRight(CommMessage::getMsgNo, "PTT-").notLikeRight(CommMessage::getMsgNo, "ATT-");
             if (terminal != null) q.or().apply("id IN (SELECT message_id FROM ptt_participant WHERE terminal={0})", terminal);
         });
     }

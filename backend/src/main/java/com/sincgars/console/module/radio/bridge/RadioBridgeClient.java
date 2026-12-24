@@ -175,6 +175,24 @@ public class RadioBridgeClient {
         return requestAsync(body);
     }
 
+    /** 只有同一任务、同一序号且逐字节一致的 C++ 回传数据可以落盘。 */
+    public byte[] relayAttachment(String transfer, int seq, byte[] bytes, boolean last) throws IOException {
+        if (!isConnected()) throw new IOException("C++ 未连接");
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("type", "attachmentChunk");
+        body.put("transfer", transfer);
+        body.put("seq", seq);
+        body.put("last", last ? 1 : 0);
+        body.put("data", java.util.Base64.getEncoder().encodeToString(bytes));
+        JsonNode reply = request(body);
+        if (!"attachmentResult".equals(reply.path("type").asText())
+                || !transfer.equals(reply.path("transfer").asText()) || seq != reply.path("seq").asInt(-1))
+            throw new IOException("附件分片回执不匹配");
+        byte[] returned = reply.path("data").binaryValue();
+        if (!java.util.Arrays.equals(bytes, returned)) throw new IOException("附件回传校验失败");
+        return returned;
+    }
+
     private void maintainConnection() {
         if (!running || !properties.isEnabled() || isConnected()) {
             return;

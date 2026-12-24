@@ -207,12 +207,26 @@
 
 
         <input ref="voiceInput" type="file" accept="audio/*,.pcm" class="file-input" @change="onVoiceChange" />
-        <input ref="imageInput" type="file" accept="image/*" class="file-input" @change="onImageChange" />
-        <input ref="videoInput" type="file" accept="video/*" class="file-input" @change="onVideoChange" />
-        <input ref="fileInput" type="file" class="file-input" @change="onFileChange" />
+        <input ref="imageInput" type="file" accept="image/*" class="file-input" @change="onAttachment($event, 'image')" />
+        <input ref="videoInput" type="file" accept="video/*" class="file-input" @change="onAttachment($event, 'video')" />
+        <input ref="fileInput" type="file" class="file-input" @change="onAttachment($event, 'file')" />
 
         <!-- 实时对讲：收到其他电台呼叫时全屏阻断，等待对方挂断 -->
         <Teleport to="body">
+            <Transition name="intercom-fade">
+                <div v-if="listening" class="intercom-overlay" role="dialog" aria-modal="true" aria-label="正在收听公共对讲组">
+                    <div class="intercom-card">
+                        <p class="intercom-kicker"><span class="intercom-live"><i></i>公共对讲组 · 实时话音</span></p>
+                        <h2>正在收听</h2>
+                        <div class="intercom-wave" aria-hidden="true">
+                            <i v-for="bar in 24" :key="bar" :style="{ animationDelay: (bar % 6) * 0.11 + 's' }"></i>
+                        </div>
+                        <p class="intercom-timer">{{ clockText(listenSeconds) }}</p>
+                        <p class="intercom-hint">对方正在讲话，结束后可发话</p>
+                        <button class="leave-live" @click="liveMode = false">关闭实时话音</button>
+                    </div>
+                </div>
+            </Transition>
             <Transition name="intercom-fade">
                 <div v-if="incoming.active" class="intercom-overlay" role="alertdialog" aria-modal="true"
                     :aria-label="`${incoming.name} 正在对本台发起对讲`">
@@ -641,7 +655,7 @@ async function runMicDiagnostics() {
 }
 
 async function startTalk(event) {
-    if (ptt.active || incoming.active) return
+    if (ptt.active || incoming.active || listening.value) return
     if (event?.button > 0) return
     if (event?.type === 'pointerdown') event.currentTarget.setPointerCapture?.(event.pointerId)
     if (liveMode.value) return intercom.press()
@@ -878,7 +892,7 @@ async function onVoiceChange(event) {
         src = URL.createObjectURL(pcmToWavBlob(buffer))
     } else {
         src = URL.createObjectURL(file)
-        const info = await withTimeout(loadAudioDuration(src), null)
+        const info = await withTimeout(loadMediaDuration(src), null)
         duration = info?.duration || 0
     }
 
@@ -1032,13 +1046,26 @@ watch(volume, (v) => {
     if (incomingSimStream) incomingSimStream.updateVolume(v)
 })
 
+const listening = ref(false)
+const listenSeconds = ref(0)
+let listenTimer
 const intercom = createIntercom({
     volume,
     warn(message, disable) {
         ElMessage.warning(message)
         if (disable) liveMode.value = false
     },
-    onReceive(active) {
+    onReceive(active, group) {
+        clearInterval(listenTimer)
+        listening.value = Boolean(active && group)
+        if (listening.value) {
+            if (incoming.active) endIncoming()
+            const started = performance.now()
+            listenSeconds.value = 0
+            listenTimer = setInterval(() => {
+                listenSeconds.value = Math.floor((performance.now() - started) / 1000)
+            }, 250)
+        }
         voiceReceiving.value = active
         setReceiving(active)
     },
@@ -1076,12 +1103,13 @@ watch(liveMode, (on) => {
 
 // 来电期间同步顶栏“接听中”状态
 watch(() => incoming.active, (active) => {
-    setReceiving(active)
+    setReceiving(active || voiceReceiving.value)
 })
 
 // 对讲期间拦截键盘操作，保证必须等待对方挂断
 function blockKeydown(event) {
-    if (!incoming.active) return
+    if (!incoming.active && !listening.value) return
+    if (listening.value && event.target?.closest?.('.leave-live')) return
     event.preventDefault()
     event.stopPropagation()
 }
@@ -1178,65 +1206,9 @@ function formatDuration(seconds) {
     return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`
 }
 
-function loadImageSize(url) {
+function loadMediaDuration(url, tag = 'audio') {
     return new Promise((resolve, reject) => {
-        const image = new Image()
-        image.onload = () => resolve({ width: image.naturalWidth, height: image.naturalHeight })
-        image.onerror = () => reject(new Error('image load failed'))
-        image.src = url
-    })
-}
-
-// 读取视频首帧与时长
-function loadVideoInfo(url) {
-    return new Promise((resolve, reject) => {
-        const video = document.createElement('video')
-        video.preload = 'auto'
-        video.muted = true
-        video.playsInline = true
-        let duration = 0
-        let poster = ''
-        let settled = false
-
-        const finish = () => {
-            if (settled) return
-            settled = true
-            video.removeAttribute('src')
-            video.load()
-            resolve({ duration, poster })
-        }
-
-        const capture = () => {
-            try {
-                const canvas = document.createElement('canvas')
-                canvas.width = video.videoWidth || 320
-                canvas.height = video.videoHeight || 180
-                canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height)
-                poster = canvas.toDataURL('image/jpeg', 0.72)
-            } catch (error) {
-                poster = ''
-            }
-            finish()
-        }
-
-        video.addEventListener('loadedmetadata', () => {
-            duration = Number.isFinite(video.duration) ? video.duration : 0
-            try {
-                video.currentTime = Math.min(0.1, (duration || 1) / 2)
-            } catch (error) {
-                finish()
-            }
-        })
-        video.addEventListener('loadeddata', capture)
-        video.addEventListener('seeked', capture)
-        video.addEventListener('error', () => reject(new Error('video load failed')))
-        video.src = url
-    })
-}
-
-function loadAudioDuration(url) {
-    return new Promise((resolve, reject) => {
-        const audio = document.createElement('audio')
+        const audio = document.createElement(tag)
         audio.preload = 'metadata'
         audio.addEventListener('loadedmetadata', () => {
             resolve({ duration: Number.isFinite(audio.duration) ? audio.duration : 0 })
@@ -1246,51 +1218,26 @@ function loadAudioDuration(url) {
     })
 }
 
-async function onImageChange(event) {
+async function onAttachment(event, type) {
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
-    const url = URL.createObjectURL(file)
-    const info = await withTimeout(loadImageSize(url), null)
-    emit('media', {
-        type: 'image',
-        src: url,
-        caption: file.name,
-        size: formatSize(file.size),
-        width: info?.width || 0,
-        height: info?.height || 0,
-    })
-}
-
-async function onVideoChange(event) {
-    const file = event.target.files?.[0]
-    event.target.value = ''
-    if (!file) return
-    const url = URL.createObjectURL(file)
-    const info = await withTimeout(loadVideoInfo(url), null)
-    emit('media', {
-        type: 'video',
-        src: url,
-        poster: info?.poster || '',
-        duration: info?.duration ? formatDuration(info.duration) : '00:00',
-        size: formatSize(file.size),
-        caption: file.name,
-    })
-}
-
-// 通用文件：以“文件”类型报文入列，展示文件名与体积
-function onFileChange(event) {
-    const file = event.target.files?.[0]
-    event.target.value = ''
-    if (!file) return
-    emit('media', {
-        type: 'file',
-        src: URL.createObjectURL(file),
-        content: file.name,
-        name: file.name,
-        size: formatSize(file.size),
-        mime: file.type || '未知类型',
-    })
+    const limit = { image: 20, video: 500, file: 200 }[type]
+    if (!file.size || file.size > limit * 1024 * 1024) {
+        ElMessage.warning('附件不能为空且不能超过 ' + limit + ' MB')
+        return
+    }
+    let duration = ''
+    if (type === 'video') {
+        const url = URL.createObjectURL(file)
+        try {
+            const info = await withTimeout(loadMediaDuration(url, 'video'), null)
+            if (info?.duration) duration = formatDuration(info.duration)
+        } finally {
+            URL.revokeObjectURL(url)
+        }
+    }
+    emit('media', { type, file, duration })
 }
 
 defineExpose({
@@ -2422,6 +2369,15 @@ defineExpose({
     place-items: center;
 }
 
+.leave-live {
+    margin-top: 16px;
+    padding: 8px 20px;
+    border-radius: 5px;
+    border: 1px solid currentColor;
+    background: transparent;
+    color: var(--brand-color);
+    cursor: pointer;
+}
 .intercom-card {
     width: min(420px, 100%);
     padding: 24px 28px 20px;

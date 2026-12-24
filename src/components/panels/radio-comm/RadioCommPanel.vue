@@ -122,7 +122,7 @@
 
                 <el-table-column label="对方电台" width="100">
                     <template #default="{ row }">
-                        <span v-if="row.from === 'self' || row.msgNo?.startsWith('PTT-')">{{ peerLabel(row) }}</span>
+                        <span v-if="row.from === 'self' || row.msgNo?.startsWith('ATT-') || row.msgNo?.startsWith('PTT-')">{{ peerLabel(row) }}</span>
                         <button v-else type="button" class="station"
                             @click.stop="openStationCard(row)">{{ peerLabel(row) }}</button>
                     </template>
@@ -175,6 +175,12 @@
                             <span v-if="row.content === '实时话音（中断）'">中断</span>
                             <VoiceMessagePlayer :recorded="row.msgNo?.startsWith('PTT-')" :src="row.src" :duration="row.duration" :size="row.size"
                                 :mime="row.mime || ''" @play="clearNew(row)" />
+                        </template>
+                        <template v-else-if="row.msgNo?.startsWith('ATT-')">
+                            <el-button v-if="!selectMode" link type="primary" @click.stop="clearNew(row); openAttachment(row, true)">下载</el-button>
+                            <span :title="row.content">{{ row.content }}</span>
+                            <span v-if="row.duration" class="media-meta"> · {{ row.duration }}</span>
+                            <span class="media-meta"> · {{ row.size }}</span>
                         </template>
                         <!-- 图片：名称 + 大小 -->
                         <template v-else-if="row.type === 'image'">
@@ -283,7 +289,9 @@ import { useRadioHighlight } from '@/composables/useRadioHighlight.js'
 import { socket } from '@/utils/socket'
 import { buildRadioSocketUrl } from '@/api/config'
 import { pageMessages, sendRadioData } from '@/api/radioComm'
-import { request, toErrorMessage } from '@/api/http'
+import { getToken } from '@/utils/authToken'
+import { voiceDevice } from '@/utils/voiceDevice'
+import { request, toErrorMessage, uploadAttachment, fetchAttachment } from '@/api/http'
 
 const { focusMessageLocation, clearMessageLocation } = useMapFocus()
 const { highlightRadio } = useRadioHighlight()
@@ -381,6 +389,7 @@ async function handleIncomingCallComplete({ code, name, duration, src, size, mim
     }
 }
 function peerLabel(message) {
+    if (message.msgNo?.startsWith('ATT-')) return '公共组'
     if (message.msgNo?.startsWith('PTT-')) return '公共对讲组'
     if (message.from !== 'self') return message.name || '—'
     return message.mentions?.map(name => name.replace(/^@/, '')).join('、') || '所有电台'
@@ -582,7 +591,37 @@ function deleteSelected() {
 }
 
 // ================= 媒体与信息卡 =================
+function releaseAttachment(message) {
+    if (message?.attachmentUrl) URL.revokeObjectURL(message.attachmentUrl)
+}
+watch(mediaMessage, (_, previous) => releaseAttachment(previous))
+
+async function openAttachment(message, download = false) {
+    const progress = ElMessage.info({ message: '正在读取附件…', duration: 0 })
+    try {
+        const blob = await fetchAttachment(message.src)
+        if (download || message.type === 'file') {
+            const link = document.createElement('a')
+            link.href = URL.createObjectURL(blob)
+            link.download = message.content
+            link.click()
+            setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+            return
+        }
+        const ext = message.content.split('.').pop().toLowerCase()
+        const mime = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif',
+            webp: 'image/webp', bmp: 'image/bmp', mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime' }[ext]
+        const url = URL.createObjectURL(blob.slice(0, blob.size, mime || blob.type))
+        mediaMessage.value = { ...message, src: url, attachmentUrl: url }
+    } catch (e) {
+        ElMessage.error(toErrorMessage(e, '读取附件失败'))
+    } finally {
+        progress.close()
+    }
+}
+
 function openDetail(message) {
+    if (message.msgNo?.startsWith('ATT-')) return openAttachment(message)
     if (['audio', 'image', 'video'].includes(message.type)) {
         mediaMessage.value = message
     } else {
@@ -675,13 +714,29 @@ watch(() => messages.value.length, async (next, prev) => {
     }
 })
 
+let initialRecords
+function joinAttachments() {
+    if (socket.isConnected) socket.send({ type: 'attachmentJoin', payload: { token: getToken(), device: voiceDevice() } })
+}
+function onAttachmentJoined(ok) {
+    if (!ok) ElMessage.warning('公共组附件接收未启用，请重新登录并允许本地存储')
+}
+
 onMounted(async () => {
+    socket.on('open', joinAttachments)
+    socket.on('attachmentJoined', onAttachmentJoined)
+    socket.on('attachmentSaved', onRecordSaved)
+    // === WebSocket 实时推送：ws://<baseUrlWs>/socket（复用 socket 工具的断线重连与心跳） ===
+    try { socket.connect(buildRadioSocketUrl()) } catch (_) { /* 连接失败由 socket 工具负责重连 */ }
+
+    joinAttachments()
     await nextTick()
     bindTableScroll()
     window.addEventListener('keydown', handleWindowKeydown)
 
     // 先加载后端真实数据（电台 + 通讯记录），失败时组件保持空态
-    await init()
+    initialRecords = init()
+    await initialRecords
 
     // 数据到位后再贴底，避免用空列表计算滚动位置
     await nextTick()
@@ -708,9 +763,6 @@ onMounted(async () => {
 
     } catch (_) { /* 预渲染失败就让 src 留空 */ }
 
-    // === WebSocket 实时推送：ws://<baseUrlWs>/socket（复用 socket 工具的断线重连与心跳） ===
-    try { socket.connect(buildRadioSocketUrl()) } catch (_) { /* 连接失败由 socket 工具负责重连 */ }
-
     const handleRemoteMessage = (payload) => {
         if (!payload?.code) return
         // 接收消息只入列，不主动定位或移动地图；用户点击位置报文时再由 handleRowClick 触发定位
@@ -723,7 +775,7 @@ onMounted(async () => {
         }
         receiveMessage(payload)
     }
-    socket.on('voiceSaved', onVoiceSaved)
+    socket.on('voiceSaved', onRecordSaved)
     socket.on('radioComm', handleRemoteMessage)
     window.__radioCommHandler = handleRemoteMessage
 
@@ -739,19 +791,25 @@ onMounted(async () => {
 
 })
 
-async function onVoiceSaved({ id }) {
+async function onRecordSaved({ id }) {
     if (!/^\d+$/.test(id)) return
     try {
+        await initialRecords
         const item = await request({ url: '/messages/' + id })
         appendMessage(mapMessage(item, radios.value))
         if (mode.value === 'history') await loadHistory(1)
     } catch (e) {
-        ElMessage.warning(toErrorMessage(e, '读取对讲记录失败'))
+        ElMessage.warning(toErrorMessage(e, '读取通讯记录失败'))
     }
 }
 
 onBeforeUnmount(() => {
-    socket.off('voiceSaved', onVoiceSaved)
+    socket.off('open', joinAttachments)
+    socket.off('attachmentJoined', onAttachmentJoined)
+    socket.off('attachmentSaved', onRecordSaved)
+    if (socket.isConnected) socket.send({ type: 'attachmentLeave', payload: {} })
+    releaseAttachment(mediaMessage.value)
+    socket.off('voiceSaved', onRecordSaved)
     scrollEl.value?.removeEventListener?.('scroll', handleScroll)
     if (window.__radioCommHandler) { socket.off('radioComm', window.__radioCommHandler); window.__radioCommHandler = null }
     if (window.__radioCallHandler) { socket.off('radioCall', window.__radioCallHandler); window.__radioCallHandler = null }
@@ -799,6 +857,17 @@ const MEDIA_TIPS = {
 async function handleMedia(payload) {
     if (!payload?.type) return
     try {
+        if (payload.file) {
+            const progress = ElMessage.info({ message: '正在发送 ' + payload.file.name, duration: 0 })
+            try {
+                const item = await uploadAttachment(payload.type, payload.file, payload.duration)
+                appendMessage(mapMessage(item, radios.value))
+                ElMessage.success('附件已通过 C++ 回传并保存')
+            } finally {
+                progress.close()
+            }
+            return
+        }
         await sendMedia(payload)
         ElMessage.success(MEDIA_TIPS[payload.type] || '已发送')
     } catch (error) {

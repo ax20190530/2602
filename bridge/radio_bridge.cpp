@@ -128,7 +128,7 @@ static std::vector<uint8_t> Base64Decode(const std::string& text) {
     }
     std::vector<uint8_t> out;
     out.reserve((text.size() / 4) * 3);
-    int value = 0;
+    uint32_t value = 0;
     int bits = 0;
     for (unsigned char c : text) {
         if (c == '=' || c == '\r' || c == '\n' || c == ' ') continue;
@@ -1270,6 +1270,26 @@ private:
                     << ",\"mode\":\"mock-asip\",\"codec\":\"alaw8k->pcm16-8k\",\"voiceActive\":"
                     << (m_voiceActive ? "true" : "false") << "}}";
                 SendLine(conn, out.str());
+                return;
+            }
+
+            // 公共组附件与话音共用 TCP。每次只处理并返回一个分片，不进入 FPGA 数据协议。
+            if (type == "attachmentChunk") {
+                const auto transfer = JsonGetString(line, "transfer");
+                const auto seq = JsonGetInt(line, "seq", -1);
+                const auto encoded = JsonGetString(line, "data");
+                if (transfer.size() != 36 || transfer.find_first_not_of("0123456789abcdef-") != std::string::npos ||
+                    seq < 0 || encoded.empty() || encoded.size() > 87384)
+                    throw std::runtime_error("invalid attachment chunk");
+                const auto data = Base64Decode(encoded);
+                if (data.empty() || data.size() > 65536) throw std::runtime_error("invalid attachment size");
+                std::ostringstream out;
+                out << "{\"type\":\"attachmentResult\",\"id\":" << id
+                    << ",\"transfer\":\"" << transfer << "\",\"seq\":" << seq
+                    << ",\"data\":\"" << Base64Encode(data.data(), data.size()) << "\"}";
+                SendLine(conn, out.str());
+                if (seq == 0 || JsonGetInt(line, "last", 0) == 1)
+                    std::cout << "[attachment] " << transfer << " seq=" << seq << " bytes=" << data.size() << std::endl;
                 return;
             }
 

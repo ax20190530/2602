@@ -158,7 +158,6 @@ export function createIntercom({ volume, onGrant, onEnd, onReceive, warn }) {
             if (rx) stopPlayback()
             if (tx) release(true)
             rx = { id: p.callId, seq: 0 }
-            onReceive(true)
         },
         voiceFrame(p) {
             if (!rx || p.callId !== rx.id || p.seq !== rx.seq) return
@@ -175,6 +174,7 @@ export function createIntercom({ volume, onGrant, onEnd, onReceive, warn }) {
             source.onended = () => playing.delete(source)
             if (nextTime < ctx.currentTime + 0.01) nextTime = ctx.currentTime + 0.08
             source.start(nextTime)
+            if (rx.seq === 1) onReceive(true, p.relay === "group")
             nextTime += buffer.duration
         },
         voiceStop(p) {
