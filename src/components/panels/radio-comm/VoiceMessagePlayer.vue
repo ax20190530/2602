@@ -19,18 +19,20 @@
         <span class="vp-time"><em>{{ elapsedClock }}</em> / {{ totalClock }}</span>
         <span v-if="size" class="vp-size">{{ size }}</span>
 
-        <audio v-if="src" ref="audioEl" :src="src" :type="mime || undefined" preload="metadata" class="vp-audio"
+        <audio v-if="src" ref="audioEl" :src="recorded ? localUrl : src" :type="mime || undefined" preload="metadata" class="vp-audio"
             @loadedmetadata="onLoadedMetadata" @timeupdate="onTimeUpdate" @ended="onEnded" @error="onError"></audio>
     </div>
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { fetchRecording } from '@/api/http'
+import { nextTick, computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { VideoPause, VideoPlay } from '@element-plus/icons-vue'
 import { useVolume } from '@/composables/useVolume.js'
 
 const props = defineProps({
+    recorded: Boolean,
     src: { type: String, default: '' },
     duration: { type: [String, Number], default: '' },
     size: { type: String, default: '' },
@@ -40,6 +42,13 @@ const emit = defineEmits(['play'])
 
 const { volume } = useVolume()
 
+const localUrl = ref()
+let loading = false
+function clearRecording() {
+    if (localUrl.value) URL.revokeObjectURL(localUrl.value)
+    localUrl.value = undefined
+}
+watch(() => props.src, clearRecording)
 const audioEl = ref(null)
 const trackRef = ref(null)
 const playing = ref(false)
@@ -119,6 +128,22 @@ async function startAudio() {
         startSim()
         return
     }
+    if (props.recorded && !localUrl.value) {
+        if (loading) return
+        loading = true
+        const path = props.src
+        try {
+            const blob = await fetchRecording(path)
+            if (path !== props.src || el !== audioEl.value) return
+            localUrl.value = URL.createObjectURL(blob)
+            await nextTick()
+        } catch {
+            ElMessage.error('无法读取真实录音，请检查网络和权限')
+            return
+        } finally {
+            loading = false
+        }
+    }
     el.volume = volume.value / 100
     // 确保 AudioContext 在 macOS 下处于 running 状态（按键音已经触发过一次）
     try {
@@ -130,6 +155,7 @@ async function startAudio() {
         }
     } catch (error) {
         if (error?.name === 'AbortError') return
+        if (props.recorded) return ElMessage.error('对讲录音无法播放')
         // 区分"浏览器不支持此格式"和"音源加载失败"
         const codecHint = props.mime ? `（${props.mime}）` : ''
         ElMessage.warning(`音频无法播放${codecHint}，已按记录时长回放`)
@@ -152,6 +178,7 @@ function toggle() {
     }
     claimPlayback()
     emit('play')
+    if (props.recorded && !props.src) return ElMessage.error('缺少真实录音')
     if (hasAudio.value) startAudio()
     else if (totalSeconds.value) startSim()
     else ElMessage.info('此记录缺少音频源与时长，无法回放')
@@ -173,6 +200,12 @@ function onEnded() {
 }
 
 function onError() {
+    if (props.recorded) {
+        pauseSelf()
+        clearRecording()
+        ElMessage.error('真实录音读取失败')
+        return
+    }
     fallback.value = true
 }
 
@@ -185,7 +218,7 @@ function applyRatio(ratio) {
         return
     }
     elapsed.value = next * totalSeconds.value
-    if (playing.value) {
+    if (playing.value && !props.recorded) {
         pauseSelf()
         startSim()
     }
@@ -206,6 +239,7 @@ watch(volume, (value) => {
 })
 
 onBeforeUnmount(() => {
+    clearRecording()
     pauseSelf()
 })
 </script>

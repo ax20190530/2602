@@ -250,3 +250,16 @@ CREATE TABLE IF NOT EXISTS `manual_document`
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4
   COLLATE = utf8mb4_general_ci COMMENT ='AI 设备手册';
+
+-- 公共对讲，单份 WAV + 每个参与终端一条独立方向的通讯记录。
+CREATE TABLE IF NOT EXISTS ptt_recording (
+    call_id VARCHAR(48) PRIMARY KEY,
+    wav MEDIUMBLOB NOT NULL
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS ptt_participant (
+    message_id BIGINT PRIMARY KEY,
+    call_id VARCHAR(48) NOT NULL,
+    terminal CHAR(64) NOT NULL,
+    UNIQUE KEY uk_call_terminal (call_id, terminal),
+    KEY idx_terminal (terminal, message_id)
+) ENGINE=InnoDB;

@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { reactive, ref } from "vue";
+import { buildRadioSocketUrl, resolveRuntimeHost } from "@/api/config";
 import { socket } from "@/utils/socket";
-import { resolveRuntimeHost, resolveRuntimeUrl } from "@/api/config";
 import dayjs from "dayjs";
 import {
   getNetworkConfig as getNetworkConfigApi,
@@ -147,7 +147,7 @@ export const useConfigStore = defineStore("config", () => {
         .json()
         .then((res) => {
           sysConfig.value = res;
-          socket.connect(`${resolveRuntimeUrl(res.baseUrlWs)}/socket`);
+          socket.connect(buildRadioSocketUrl());
           socket.on("message", handleRealTimeData);
           socket.on("system_error", handleSystemError);
           // 地图全局地址服务路径

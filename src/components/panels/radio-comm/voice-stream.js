@@ -1,171 +1,195 @@
-/**
- * 实时话音流：发送端 8 kHz / 8 bit A-law 分帧经 /socket 推送，接收端解码播放
- * 帧长 20 ms（160 字节），码率 64 kbit/s
- */
+import { ref } from 'vue'
 import workletUrl from './alaw-capture.js?url'
 import { ALAW_AUDIO, base64ToBytes, bytesToBase64, decodeAlaw, encodeAlaw } from './alaw-codec'
 import { socket } from '@/utils/socket'
+import { getToken } from '@/utils/authToken'
+import { voiceDevice } from '@/utils/voiceDevice'
 
-const TX_EVENTS = ['voiceStart', 'voiceFrame', 'voiceStop']
-
-/** 一次发话会话标识：前端生成并贯穿 voiceStart/voiceFrame/voiceStop，后端据此映射桥接 callId */
-function createCallId() {
-    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-        return `vc-${crypto.randomUUID()}`
-    }
-    return `vc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
-}
-
-/* ==================== 发送端 ==================== */
-
-let tx = null
-
-export function isVoiceSending() {
-    return Boolean(tx)
-}
-
-/**
- * 开始采集并实时推送
- * @param {{name?: string, radioCode?: string}} meta 发送方标识
- */
-export async function startVoiceStream(meta = {}) {
-    if (tx) return true
-    const name = meta.name || '本机'
-    const radioCode = meta.radioCode || ''
-    const callId = createCallId()
-
-    const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-    })
-    const Ctx = window.AudioContext || window.webkitAudioContext
-    const ctx = new Ctx()
-    await ctx.audioWorklet.addModule(workletUrl)
-
-    const source = ctx.createMediaStreamSource(stream)
-    const node = new AudioWorkletNode(ctx, 'alaw-capture', {
-        numberOfInputs: 1,
-        numberOfOutputs: 1,
-        channelCount: 1,
-        processorOptions: { targetRate: ALAW_AUDIO.sampleRate, frameSize: ALAW_AUDIO.frameSize },
-    })
-
-    // 静音连接到 destination，避免节点被浏览器判定为无输出而挂起
-    const mute = ctx.createGain()
-    mute.gain.value = 0
-    node.connect(mute).connect(ctx.destination)
-
-    let seq = 0
-    node.port.onmessage = (event) => {
-        const pcm = new Int16Array(event.data)
-        const alaw = encodeAlaw(pcm)
-        socket.send({
-            type: 'voiceFrame',
-            payload: { from: name, code: radioCode, callId, seq: seq++, frame: bytesToBase64(alaw) },
-        })
+// 公共组只使用 /socket。录音消息的 MediaRecorder 由 RadioComposer 独立管理。
+export function createIntercom({ volume, onGrant, onEnd, onReceive, warn }) {
+    const joined = ref(false)
+    const pending = ref(false)
+    const bridgeOnline = ref(false)
+    let enabled = false
+    let ctx, output, ready, tx, rx, timer
+    let nextTime = 0
+    const playing = new Set()
+    const send = (type, payload = {}) => {
+        if (socket.isConnected) socket.send({ type, payload })
     }
 
-    source.connect(node)
-    socket.send({
-        type: 'voiceStart',
-        payload: { from: name, code: radioCode, callId, sampleRate: ALAW_AUDIO.sampleRate },
-    })
-
-    tx = { ctx, node, source, stream, name, radioCode, callId }
-    return true
-}
-
-/** 结束采集并广播 voiceStop */
-export function stopVoiceStream() {
-    if (!tx) return
-    const { ctx, node, source, stream, name, radioCode, callId } = tx
-    tx = null
-    try {
-        socket.send({ type: 'voiceStop', payload: { from: name, code: radioCode, callId } })
-    } catch (_) { /* 连接已断开时忽略 */ }
-    node.port.onmessage = null
-    try { source.disconnect() } catch (_) { /* ignore */ }
-    try { node.disconnect() } catch (_) { /* ignore */ }
-    stream.getTracks().forEach(track => track.stop())
-    ctx.close().catch(() => {})
-}
-
-/* ==================== 接收端 ==================== */
-
-class AlawPlayer {
-    constructor() {
-        this.ctx = null
-        this.nextTime = 0
-        this.receiving = false
+    function join() {
+        if (!enabled || !ready || !socket.isConnected) return
+        send('voiceJoin', { token: getToken(), device: voiceDevice() })
     }
 
-    ensureContext() {
-        if (!this.ctx) {
-            const Ctx = window.AudioContext || window.webkitAudioContext
-            this.ctx = new Ctx({ sampleRate: ALAW_AUDIO.sampleRate })
-            this.nextTime = 0
-        }
-        if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {})
-    }
-
-    start() {
-        this.ensureContext()
-        this.receiving = true
-        this.nextTime = 0
-    }
-
-    /** 推入一帧 A-law 字节，按 80 ms 抖动缓冲顺序排播 */
-    push(bytes) {
-        this.ensureContext()
-        const pcm = decodeAlaw(bytes)
-        const buffer = this.ctx.createBuffer(1, pcm.length, ALAW_AUDIO.sampleRate)
-        const channel = buffer.getChannelData(0)
-        for (let i = 0; i < pcm.length; i += 1) channel[i] = pcm[i] / 32768
-        const src = this.ctx.createBufferSource()
-        src.buffer = buffer
-        src.connect(this.ctx.destination)
-
-        const now = this.ctx.currentTime
-        if (this.nextTime < now + 0.02) this.nextTime = now + 0.08
-        src.start(this.nextTime)
-        this.nextTime += buffer.duration
-    }
-
-    stop() {
-        this.receiving = false
-        this.nextTime = 0
-    }
-}
-
-export const voicePlayer = new AlawPlayer()
-
-/**
- * 订阅实时话音事件
- * @param {{onStart?: Function, onFrame?: Function, onStop?: Function}} handlers
- * @returns {Function} 取消订阅
- */
-export function subscribeVoiceStream(handlers = {}) {
-    const onStart = payload => handlers.onStart && handlers.onStart(payload)
-    const onFrame = payload => {
-        if (!payload || !payload.frame) return
+    async function enable() {
+        enabled = true
         try {
-            handlers.onFrame && handlers.onFrame(payload)
-            voicePlayer.push(base64ToBytes(payload.frame))
+            if (!window.isSecureContext) throw new Error('实时话音需要 HTTPS 或 localhost')
+            if (!voiceDevice() || !getToken()) throw new Error('请允许本地存储并重新登录')
+            const audio = new AudioContext()
+            ctx = audio
+            output = ctx.createGain()
+            output.gain.value = volume.value / 100
+            output.connect(ctx.destination)
+            await audio.resume()
+            if (ctx !== audio) return
+            await audio.audioWorklet.addModule(workletUrl)
+            if (ctx !== audio) return
+            ready = true
+            join()
         } catch (e) {
-            console.warn('[voice] 话音帧解码失败', e)
+            if (enabled) warn(e.message || '音频初始化失败', true)
         }
     }
-    const onStop = payload => {
-        voicePlayer.stop()
-        handlers.onStop && handlers.onStop(payload)
-    }
-    socket.on('voiceStart', onStart)
-    socket.on('voiceFrame', onFrame)
-    socket.on('voiceStop', onStop)
-    return () => {
-        socket.off('voiceStart', onStart)
-        socket.off('voiceFrame', onFrame)
-        socket.off('voiceStop', onStop)
-    }
-}
 
-export { TX_EVENTS }
+    function release(interrupted = false, notify = true) {
+        const old = tx
+        if (!old) return
+        tx = null
+        pending.value = false
+        clearTimeout(timer)
+        if (old.node) {
+            old.node.port.onmessage = null
+            old.node.disconnect()
+            old.source.disconnect()
+        }
+        old.stream?.getTracks().forEach(track => track.stop())
+        if (notify && old.requested) send('voiceStop', { request: old.request, interrupted })
+        onEnd(!!old.callId)
+    }
+
+    async function press() {
+        if (tx) return
+        if (!joined.value) return warn('实时话音尚未连接')
+        if (!bridgeOnline.value) return warn('C++ 话音桥接未连接')
+        if (rx) return warn('当前正在收话，请稍后重新按住')
+        const current = { request: crypto.randomUUID(), seq: 0 }
+        tx = current
+        pending.value = true
+        try {
+            await ctx.resume()
+            if (tx !== current) return
+            const stream = await navigator.mediaDevices.getUserMedia({
+                audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            })
+            if (tx !== current) {
+                stream.getTracks().forEach(track => track.stop())
+                return
+            }
+            current.stream = stream
+            stream.getAudioTracks()[0].onended = () => {
+                if (tx === current) { release(true); warn('麦克风已断开') }
+            }
+            current.source = ctx.createMediaStreamSource(stream)
+            current.node = new AudioWorkletNode(ctx, 'alaw-capture', {
+                numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1,
+                processorOptions: { targetRate: ALAW_AUDIO.sampleRate, frameSize: ALAW_AUDIO.frameSize },
+            })
+            current.node.port.onmessage = ({ data }) => {
+                if (tx !== current || !current.callId) return
+                send('voiceFrame', {
+                    request: current.request, callId: current.callId, seq: current.seq++,
+                    frame: bytesToBase64(encodeAlaw(new Int16Array(data))),
+                })
+            }
+            current.requested = true
+            send('voiceStart', { request: current.request })
+            timer = setTimeout(() => {
+                if (tx === current) { release(true); warn('申请发话超时') }
+            }, 3500)
+        } catch {
+            if (tx === current) { release(true); warn('无法启动麦克风，请检查设备和权限') }
+        }
+    }
+
+    function stopPlayback() {
+        playing.forEach(source => source.stop())
+        playing.clear()
+        nextTime = 0
+        rx = null
+        onReceive(false)
+    }
+
+    function disconnect() {
+        joined.value = false
+        release(true, false)
+        stopPlayback()
+    }
+
+    function disable() {
+        enabled = ready = false
+        release(true)
+        send('voiceLeave')
+        disconnect()
+        ctx?.close().catch(() => {})
+        ctx = output = null
+    }
+
+    const events = {
+        open: join,
+        close: disconnect,
+        voiceJoined(connected) {
+            if (!enabled) return
+            joined.value = true
+            bridgeOnline.value = connected
+            if (!connected) warn('C++ 话音桥接未连接，恢复后可重新按住')
+        },
+        voiceBridge(connected) { bridgeOnline.value = connected },
+        voiceGranted(p) {
+            if (!tx || tx.request !== p.request || tx.callId) return
+            clearTimeout(timer)
+            tx.callId = p.callId
+            pending.value = false
+            // 采集器不写入输出，连接目的节点仅用于维持 Worklet 调度。
+            tx.source.connect(tx.node).connect(ctx.destination)
+            onGrant()
+        },
+        voiceError(p) {
+            if (tx?.request === p.request) release(true, false)
+            if (enabled) warn(p.message, !p.request)
+        },
+        voiceSaveError(message) { warn(message) },
+        voiceStart(p) {
+            if (!joined.value) return
+            // 保留 C++ 控制台独立测试音。公共组优先，测试音永不进入组内录音。
+            if (p.relay !== 'group' && (tx || rx || !p.callId?.startsWith('cpp-voice-'))) return
+            if (rx) stopPlayback()
+            if (tx) release(true)
+            rx = { id: p.callId, seq: 0 }
+            onReceive(true)
+        },
+        voiceFrame(p) {
+            if (!rx || p.callId !== rx.id || p.seq !== rx.seq) return
+            rx.seq++
+            if (ctx.state !== 'running') return warn('浏览器限制播放，请重新开启实时话音', true)
+            const pcm = decodeAlaw(base64ToBytes(p.frame))
+            const buffer = ctx.createBuffer(1, pcm.length, ALAW_AUDIO.sampleRate)
+            const data = buffer.getChannelData(0)
+            for (let i = 0; i < pcm.length; i++) data[i] = pcm[i] / 32768
+            const source = ctx.createBufferSource()
+            source.buffer = buffer
+            source.connect(output)
+            playing.add(source)
+            source.onended = () => playing.delete(source)
+            if (nextTime < ctx.currentTime + 0.01) nextTime = ctx.currentTime + 0.08
+            source.start(nextTime)
+            nextTime += buffer.duration
+        },
+        voiceStop(p) {
+            if (tx?.request === p.request && p.request) release(false, false)
+            if (rx?.id !== p.callId) return
+            rx = null
+            onReceive(false)
+            if (p.interrupted) stopPlayback()
+        },
+    }
+    Object.entries(events).forEach(([type, fn]) => socket.on(type, fn))
+    function dispose() {
+        disable()
+        Object.entries(events).forEach(([type, fn]) => socket.off(type, fn))
+    }
+    return { enable, disable, dispose, press, release, joined, pending, bridgeOnline,
+        setVolume(v) { if (output) output.gain.value = v / 100 } }
+}

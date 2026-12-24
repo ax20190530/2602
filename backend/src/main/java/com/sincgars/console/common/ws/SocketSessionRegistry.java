@@ -58,6 +58,19 @@ public class SocketSessionRegistry {
         doBroadcast(originSessionId, type, payload);
     }
 
+    public void send(WebSocketSession session, String type, Object payload) {
+        Map<String, Object> envelope = new LinkedHashMap<>();
+        envelope.put("type", type);
+        envelope.put("payload", payload);
+        try {
+            synchronized (session) {
+                if (session.isOpen()) session.sendMessage(new TextMessage(objectMapper.writeValueAsString(envelope)));
+            }
+        } catch (Exception e) {
+            log.warn("定向消息发送失败 {}", type);
+        }
+    }
+
     private void doBroadcast(WebSocketSession origin, String type, Object payload) {
         doBroadcast(origin != null ? origin.getId() : null, type, payload);
     }
@@ -83,7 +96,7 @@ public class SocketSessionRegistry {
             }
             try {
                 if (session.isOpen()) {
-                    session.sendMessage(message);
+                    synchronized (session) { session.sendMessage(message); }
                 } else {
                     sessions.remove(session);
                 }

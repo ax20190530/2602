@@ -32,19 +32,18 @@ VOICE_END_MARKER = bytes([
 
 
 def alaw_encode_sample(pcm):
-    value = pcm
-    sign = (value >> 8) & 0x80
-    if sign:
-        value = -value
-    if value > 32635:
-        value = 32635
-    value = value - 8 if sign else value + 8
-    exponent = 7
-    mask = 0x4000
-    while exponent > 0 and (value & mask) == 0:
-        exponent -= 1
-        mask >>= 1
-    mantissa = (value >> (exponent + 3)) & 0x0F
+    value = max(-32768, min(32767, int(round(pcm))))
+    sign = 0x80 if value < 0 else 0
+    mag = min(32767, abs(value))
+    if mag < 0x100:
+        exponent = 0
+        mantissa = min(15, max(0, (mag - 8 + 8) // 16))
+    else:
+        exponent = 1
+        while exponent < 7 and mag >= (0x108 << exponent):
+            exponent += 1
+        scaled = mag if exponent == 1 else (mag + (1 << (exponent - 2))) >> (exponent - 1)
+        mantissa = min(15, max(0, (scaled - 264 + 8) // 16))
     return ((sign | (exponent << 4) | mantissa) ^ 0x55) & 0xFF
 
 
@@ -55,8 +54,6 @@ def alaw_decode_sample(alaw):
     sample = ((value & 0x0F) << 4) + 8
     if exponent != 0:
         sample = (sample + 0x100) << (exponent - 1)
-    else:
-        sample <<= 1
     return -sample if sign else sample
 
 

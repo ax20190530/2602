@@ -2,6 +2,7 @@ package com.sincgars.console.module.stats.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.sincgars.console.module.message.entity.CommMessage;
+import com.sincgars.console.module.message.service.VoiceArchive;
 import com.sincgars.console.module.message.mapper.CommMessageMapper;
 import com.sincgars.console.module.radio.entity.RadioStation;
 import com.sincgars.console.module.radio.mapper.RadioStationMapper;
@@ -87,13 +88,13 @@ public class StatsServiceImpl implements StatsService {
         overview.setRadioOnline((int) radioOnline);
         overview.setRadioOffline((int) (radioTotal - radioOnline));
 
-        overview.setMessageTotal(count(messageMapper.selectCount(null)));
+        overview.setMessageTotal(count(messageMapper.selectCount(VoiceArchive.visible())));
         overview.setMessageToday(count(messageMapper.selectCount(
-                Wrappers.<CommMessage>lambdaQuery()
+                VoiceArchive.visible()
                         .ge(CommMessage::getSentAt, LocalDate.now().atStartOfDay()))));
 
         List<CommMessage> windowMessages = messageMapper.selectList(
-                Wrappers.<CommMessage>lambdaQuery()
+                VoiceArchive.visible()
                         .ge(CommMessage::getSentAt, start)
                         .le(CommMessage::getSentAt, now)
                         .orderByAsc(CommMessage::getSentAt));
@@ -167,7 +168,7 @@ public class StatsServiceImpl implements StatsService {
     private List<StatsOverview.TrendPoint> buildTrend(LocalDateTime now) {
         LocalDateTime start = now.minusHours(23).truncatedTo(ChronoUnit.HOURS);
         List<CommMessage> messages = messageMapper.selectList(
-                Wrappers.<CommMessage>lambdaQuery()
+                VoiceArchive.visible()
                         .ge(CommMessage::getSentAt, start)
                         .orderByAsc(CommMessage::getSentAt));
 

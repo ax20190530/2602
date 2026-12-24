@@ -575,7 +575,7 @@ export function useRadioChat() {
         favoriteMessages,
         init,
         loadRadios,
-        loadMessages,
+        loadMessages, appendMessage,
         receiveText, receiveCall, receiveMessage, sendMessage,
         sendMedia,
         recordIncomingCall,

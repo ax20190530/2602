@@ -12,6 +12,7 @@ import com.sincgars.console.module.message.dto.CallRecordRequest;
 import com.sincgars.console.module.message.dto.MessageQuery;
 import com.sincgars.console.module.message.dto.MessageSendRequest;
 import com.sincgars.console.module.message.entity.CommMessage;
+import com.sincgars.console.module.message.service.VoiceArchive;
 import com.sincgars.console.module.message.mapper.CommMessageMapper;
 import com.sincgars.console.module.message.service.CommMessageService;
 import org.springframework.stereotype.Service;
@@ -39,7 +40,7 @@ public class CommMessageServiceImpl extends ServiceImpl<CommMessageMapper, CommM
 
     @Override
     public PageResult<CommMessage> pageMessages(MessageQuery query) {
-        LambdaQueryWrapper<CommMessage> wrapper = Wrappers.lambdaQuery();
+        LambdaQueryWrapper<CommMessage> wrapper = VoiceArchive.visible();
         if (StringUtils.hasText(query.getKeyword())) {
             String keyword = query.getKeyword().trim();
             wrapper.and(w -> w.like(CommMessage::getContent, keyword)
@@ -65,7 +66,7 @@ public class CommMessageServiceImpl extends ServiceImpl<CommMessageMapper, CommM
 
     @Override
     public CommMessage getByIdOrThrow(Long id) {
-        CommMessage message = getById(id);
+        CommMessage message = getOne(VoiceArchive.visible().eq(CommMessage::getId, id));
         if (message == null) {
             throw BusinessException.notFound("消息不存在");
         }
@@ -173,13 +174,15 @@ public class CommMessageServiceImpl extends ServiceImpl<CommMessageMapper, CommM
         if (ids == null || ids.isEmpty()) {
             return 0;
         }
+        if (count(VoiceArchive.visible().in(CommMessage::getId, ids)) != ids.stream().distinct().count())
+            throw BusinessException.notFound("消息不存在");
         removeByIds(ids);
         return ids.size();
     }
 
     @Override
     public long countUnread() {
-        return lambdaQuery().eq(CommMessage::getIsRead, 0).count();
+        return count(VoiceArchive.visible().eq(CommMessage::getIsRead, 0));
     }
 
     private void validatePayload(MessageSendRequest request) {

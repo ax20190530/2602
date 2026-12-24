@@ -3,24 +3,25 @@
  * 参考 ITU-T G.711：16 bit 线性 PCM <-> 8 bit A-law
  */
 
-const ALAW_BIAS = 0x84
-const ALAW_CLIP = 32635
+const ALAW_CLIP = 32767
 
 /** 单个 16 bit 线性样本 -> A-law 字节 */
 export function encodeSample(sample) {
-    let value = sample
-    let sign = (value >> 8) & 0x80
-    if (sign !== 0) value = -value
-    if (value > ALAW_CLIP) value = ALAW_CLIP
-    if (sign !== 0) value -= 8
-    else value += 8
-
-    let exponent = 7
-    for (let mask = 0x4000; (value & mask) === 0 && exponent > 0; exponent -= 1, mask >>= 1) {
-        // 找到最高有效位
+    const value = Math.max(-32768, Math.min(32767, Math.round(sample)))
+    const sign = value < 0 ? 0x80 : 0
+    const mag = Math.min(ALAW_CLIP, Math.abs(value))
+    let exponent
+    let mantissa
+    if (mag < 0x100) {
+        exponent = 0
+        mantissa = Math.min(15, Math.max(0, Math.round((mag - 8) / 16)))
+    } else {
+        exponent = 1
+        while (exponent < 7 && mag >= (0x108 << exponent)) exponent += 1
+        const scaled = exponent === 1 ? mag : Math.round(mag / (1 << (exponent - 1)))
+        mantissa = Math.min(15, Math.max(0, Math.round((scaled - 264) / 16)))
     }
-    const mantissa = (value >> (exponent + 3)) & 0x0f
-    return (sign | (exponent << 4) | mantissa) ^ 0x55
+    return ((sign | (exponent << 4) | mantissa) ^ 0x55) & 0xff
 }
 
 /** A-law 字节 -> 16 bit 线性样本 */
@@ -30,7 +31,6 @@ export function decodeSample(alaw) {
     const exponent = (value >> 4) & 0x07
     let sample = ((value & 0x0f) << 4) + 8
     if (exponent !== 0) sample = (sample + 0x100) << (exponent - 1)
-    else sample <<= 1
     return sign !== 0 ? -sample : sample
 }
 
