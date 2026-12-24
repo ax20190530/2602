@@ -288,8 +288,9 @@ const onlineRadioCount = computed(() => props.radioStations.filter(radio => radi
 const offlineRadioCount = computed(() => props.radioStations.filter(radio => radio.status !== 'online').length)
 // ===== 底图来源（代码层面切换）=====
 // 'online'：使用线上公共瓦片；'local'：使用内网瓦片服务
-// 当前默认使用线上地址；部署到内网时把 MAP_SOURCE 改为 'local' 即可
-const MAP_SOURCE = 'online'
+// HTTPS 控制台由 A 机代理内网瓦片，HTTP 保留原来的图源选择。
+const useMapProxy = window.location.protocol === 'https:'
+const MAP_SOURCE = useMapProxy ? 'local' : 'online'
 const DEFAULT_ONLINE_MAP_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
 // 内网瓦片地址兜底：优先读取 public/config/web.json 的 mapUrlV
 const DEFAULT_INTRANET_MAP_URL = `http://${window.location.hostname}:7050/v10`
@@ -1518,10 +1519,11 @@ function handleFullscreenChange() {
 // ========== 地图服务切换 ==========
 function createTileSource(mode = mapMode.value) {
     const isOnline = mode === 'online'
+    const localBase = useMapProxy ? '/map/v10' : (window.apiConfig?.mapUrlV || DEFAULT_INTRANET_MAP_URL)
     return new XYZ({
         url: isOnline
             ? onlineMapUrl.value
-            : `${window.apiConfig?.mapUrlV || DEFAULT_INTRANET_MAP_URL}/{z}/{x}/{y}.png`,
+            : `${localBase}/{z}/{x}/{y}.png`,
         // attributions: isOnline ? '© OpenStreetMap contributors' : '',
         maxZoom: 19,
         // crossOrigin: 'anonymous',
@@ -1530,7 +1532,7 @@ function createTileSource(mode = mapMode.value) {
 
 function setMapMode(mode) {
     if (!['online', 'local'].includes(mode)) return
-    if (mode === 'local' && !window.apiConfig?.mapUrlV) {
+    if (mode === 'local' && !useMapProxy && !window.apiConfig?.mapUrlV) {
         ElMessage.warning('本机地图服务尚未就绪，请稍后重试')
         return
     }
@@ -2305,7 +2307,7 @@ onMounted(() => {
     document.addEventListener('fullscreenchange', handleFullscreenChange)
     nextTick(async () => {
         // 内网底图依赖 /config/web.json 下发地址；线上模式无需等待
-        if (MAP_SOURCE === 'local') await waitForApiConfig()
+        if (MAP_SOURCE === 'local' && !useMapProxy) await waitForApiConfig()
         initMap()
     })
 })
