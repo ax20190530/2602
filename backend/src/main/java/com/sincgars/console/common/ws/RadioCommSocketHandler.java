@@ -52,6 +52,10 @@ public class RadioCommSocketHandler extends TextWebSocketHandler {
         });
     }
 
+    public void notifyInboxes(String event, Object payload) {
+        recipients().keySet().forEach(s -> registry.send(s,event,payload));
+    }
+
     private Call active;
     private boolean bridgeOnline;
 
@@ -61,7 +65,7 @@ public class RadioCommSocketHandler extends TextWebSocketHandler {
         this.bridge = bridge;
         this.jwt = jwt;
         this.archive = archive;
-        bridge.onRelay(this::receive);
+        bridge.onVoice(this::receive);
     }
 
     private static final class Member {
@@ -78,6 +82,7 @@ public class RadioCommSocketHandler extends TextWebSocketHandler {
         final long start = System.nanoTime();
         long lastRx = start;
         int sent, received;
+        String remoteId, source;
         boolean granted, ending, interrupted;
 
         Call(WebSocketSession sender, String request, Map<WebSocketSession, Member> members) {
@@ -136,7 +141,7 @@ public class RadioCommSocketHandler extends TextWebSocketHandler {
                 synchronized (this) {
                     leave(s);
                     members.put(s, new Member(owner, token));
-                    registry.send(s, "voiceJoined", bridge.isConnected());
+                    registry.send(s, "voiceJoined", bridge.ready("voice"));
                 }
             } catch (RuntimeException ex) {
                 leave(s);
@@ -152,11 +157,23 @@ public class RadioCommSocketHandler extends TextWebSocketHandler {
         if ("voiceStart".equals(type)) {
             if (request.isEmpty() || request.length() > 80) return;
             if (active != null) { error(s, request, "对讲占用中，请稍后重新按住讲话"); return; }
-            if (!bridge.isConnected()) { error(s, request, "C++ 话音桥接未连接"); return; }
-            Call c = new Call(s, request, members);
+            Call c = new Call(s, request, Collections.singletonMap(s, members.get(s)));
+            try { bridge.claim("voice", c.id); }
+            catch (RuntimeException busy) { error(s,request,busy.getMessage()); return; }
             active = c;
-            bridge.startVoice(c.id, 8000).whenComplete((v, e) -> {
-                if (e != null) fail(c);
+            c.source = bridge.networkId();
+            bridge.startVoice(c.id,8000).whenComplete((v,e) -> {
+                synchronized (RadioCommSocketHandler.this) {
+                    if (c != active || c.ending) return;
+                    if (e != null || !"voiceStarted".equals(v.path("type").asText())
+                            || !c.id.equals(v.path("callId").asText())) { fail(c); return; }
+                    c.granted = true;
+                    c.lastRx = System.nanoTime();
+                    Map<String,String> grant = new HashMap<>();
+                    grant.put("request",c.request);
+                    grant.put("callId",c.id);
+                    registry.send(s,"voiceGranted",grant);
+                }
             });
             return;
         }
@@ -167,7 +184,10 @@ public class RadioCommSocketHandler extends TextWebSocketHandler {
         } else if ("voiceFrame".equals(type) && c.granted && c.id.equals(p.path("callId").asText())
                 && p.path("seq").asInt(-1) == c.sent) {
             String frame = p.path("frame").asText();
-            if (decode(frame) == null) return;
+            byte[] pcm = decode(frame);
+            if (pcm == null) return;
+            c.audio.write(pcm,0,pcm.length);
+            c.lastRx = System.nanoTime();
             if (!bridge.sendVoiceFrame(c.id, c.sent++, frame)) fail(c);
             else if (c.sent == 3000) end(c, false);
         }
@@ -187,66 +207,78 @@ public class RadioCommSocketHandler extends TextWebSocketHandler {
         c.interrupted = interrupted;
         c.lastRx = System.nanoTime();
         if (!bridge.isConnected()) { fail(c); return; }
-        bridge.endVoice(c.id).whenComplete((v, e) -> { if (e != null) fail(c); });
-    }
-
-    private void listeners(Call c, String type, Object payload) {
-        c.audience.forEach((s, m) -> {
-            if (s != c.sender && !m.owner.equals(c.audience.get(c.sender).owner)) registry.send(s, type, payload);
+        bridge.endVoice(c.id).whenComplete((v,e) -> {
+            synchronized (RadioCommSocketHandler.this) {
+                if (active != c) return;
+                if (e != null || !"voiceResult".equals(v.path("type").asText()) || !v.path("ok").asBoolean()
+                        || !c.id.equals(v.path("callId").asText()) || v.path("alawBytes").asInt(-1) != c.audio.size())
+                    fail(c);
+                else finish(c);
+            }
         });
     }
 
+    // 接收端没有本站发话请求。录音由本站 Java 按接收帧归档，与浏览器出声无关。
     private synchronized void receive(JsonNode node) {
-        Call c = active;
-        if (c == null || !c.id.equals(node.path("callId").asText())) return;
-        switch (node.path("type").asText()) {
-            case "rxVoiceStart":
-                if (c.granted || c.ending) return;
-                c.granted = true;
-                Map<String,String> grant = new HashMap<>();
-                grant.put("request", c.request);
-                grant.put("callId", c.id);
-                registry.send(c.sender, "voiceGranted", grant);
-                listeners(c, "voiceStart", node);
-                break;
-            case "rxVoiceFrame":
-                if (!c.granted || c.received >= c.sent || node.path("seq").asInt(-1) != c.received) return;
-                byte[] raw = decode(node.path("frame").asText());
-                if (raw == null) return;
-                c.audio.write(raw, 0, raw.length);
-                c.received++;
-                listeners(c, "voiceFrame", node);
-                break;
-            case "rxVoiceEnd":
-                if (!c.ending || c.received != c.sent || node.path("frames").asInt(-1) != c.sent) fail(c);
-                else finish(c);
-                return;
-            default: return;
+        String type = node.path("type").asText();
+        String id = node.path("callId").asText();
+        if ("error".equals(type)) {
+            if (active != null && active.sender != null) fail(active);
+            return;
         }
-        c.lastRx = System.nanoTime();
+        if ("rxVoiceStart".equals(type)) {
+            if (active != null || id.isEmpty()) return;
+            Call next = new Call(null,"",inboxes);
+            next.remoteId = id;
+            next.source = node.path("radioCode").asText();
+            if (!next.source.matches("[0-9]{1,16}")) next.source = "";
+            if (next.source.equals(bridge.networkId())) return;
+            bridge.claim("voice",next.id);
+            active = next;
+            next.granted = true;
+            next.audience.keySet().forEach(s -> registry.send(s,"voiceStart",node));
+            return;
+        }
+        Call c = active;
+        if (c == null || !id.equals(c.remoteId)) return;
+        if ("rxVoiceFrame".equals(type)) {
+            byte[] raw = decode(node.path("frame").asText());
+            if (raw == null || node.path("seq").asInt(-1) != c.received || c.received >= 3100) {
+                fail(c); return;
+            }
+            c.audio.write(raw,0,raw.length);
+            c.received++;
+            c.lastRx = System.nanoTime();
+            c.audience.keySet().forEach(s -> registry.send(s,"voiceFrame",node));
+        } else if ("rxVoiceEnd".equals(type)) {
+            c.interrupted = node.path("interrupted").asBoolean() || node.path("frames").asInt(-1) != c.received;
+            finish(c);
+        }
     }
 
     private synchronized void fail(Call c) {
         if (active != c) return;
         c.interrupted = true;
-        c.audience.keySet().forEach(s -> error(s, c.request, "C++ 话音回传中断，请检查桥接后重试"));
+        if (c.sender != null && !c.ending && bridge.isConnected()) bridge.endVoice(c.id);
+        c.audience.keySet().forEach(s -> error(s, c.request, "话音传输中断，请检查本站设备连接"));
         finish(c);
     }
 
     private void finish(Call c) {
         active = null;
+        bridge.release(c.id);
         Map<String,Object> stop = new HashMap<>();
-        stop.put("callId", c.id);
+        stop.put("callId", c.sender == null ? c.remoteId : c.id);
         stop.put("request", c.request);
         stop.put("interrupted", c.interrupted);
         c.audience.keySet().forEach(s -> registry.send(s, "voiceStop", stop));
-        log.info("公共对讲 {} 下发 {} 帧，回传 {} 帧，中断 {}", c.id, c.sent, c.received, c.interrupted);
-        if (c.received == 0) return;
+        log.info("公共对讲 {} 下发 {} 帧，接收 {} 帧，中断 {}", c.id, c.sent, c.received, c.interrupted);
+        if (c.audio.size() == 0 || c.audience.isEmpty()) return;
         saves.execute(() -> {
             try {
                 Set<String> owners = new HashSet<>();
                 c.audience.values().forEach(m -> owners.add(m.owner));
-                Map<String, String> ids = archive.save(c.id, c.audio.toByteArray(), c.audience.get(c.sender).owner, owners, c.interrupted);
+                Map<String, String> ids = archive.save(c.id, c.audio.toByteArray(), c.sender == null ? "" : c.audience.get(c.sender).owner, owners, c.interrupted, c.source);
                 c.audience.forEach((s, m) -> {
                     Map<String,String> record = new HashMap<>();
                     record.put("callId", c.id);
@@ -262,7 +294,7 @@ public class RadioCommSocketHandler extends TextWebSocketHandler {
 
     @Scheduled(fixedDelay = 250)
     public synchronized void watchdog() {
-        boolean online = bridge.isConnected();
+        boolean online = bridge.ready("voice");
         if (bridgeOnline != online) {
             bridgeOnline = online;
             members.keySet().forEach(s -> registry.send(s, "voiceBridge", online));
@@ -270,8 +302,8 @@ public class RadioCommSocketHandler extends TextWebSocketHandler {
         Call c = active;
         if (c == null) return;
         long now = System.nanoTime();
-        if (!online || now - c.lastRx > 2500000000L) fail(c);
-        else if (!c.ending && now - c.start >= 60000000000L) end(c, false);
+        if (!online || now - c.lastRx > (c.ending || !c.granted ? 12000000000L : 5000000000L)) fail(c);
+        else if (c.sender != null && !c.ending && now - c.start >= 60000000000L) end(c, false);
     }
 
     @Scheduled(fixedDelay = 15000)

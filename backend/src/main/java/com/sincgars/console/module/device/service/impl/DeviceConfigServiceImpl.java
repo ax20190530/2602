@@ -32,6 +32,7 @@ public class DeviceConfigServiceImpl implements DeviceConfigService {
         if (config == null) {
             config = new WorkConfig();
             config.setId(CONFIG_ID);
+            config.setNetworkId("0");
             config.setWaveform("SINCGARS");
             config.setMessageMode("voice");
             config.setRateBps(16000);
@@ -53,6 +54,8 @@ public class DeviceConfigServiceImpl implements DeviceConfigService {
             config = new WorkConfig();
             config.setId(CONFIG_ID);
         }
+        if (request.getNetworkId() != null) config.setNetworkId(request.getNetworkId());
+        else if (insert) config.setNetworkId("0");
         config.setWaveform(request.getWaveform());
         config.setMessageMode(request.getMessageMode());
         config.setRateBps(request.getRateBps());

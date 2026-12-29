@@ -21,6 +21,10 @@ public class WorkConfigRequest {
     @Size(max = 16, message = "波形长度不能超过 16")
     private String waveform;
 
+    /** 显控网络 ID 是本站编号，保留前导零。 */
+    @Pattern(regexp = "[0-9]{1,16}", message = "网络ID须为1至16位数字")
+    private String networkId;
+
     @Schema(description = "报文模式：voice 话音 / data 数据", example = "voice", requiredMode = Schema.RequiredMode.REQUIRED)
     @NotBlank(message = "报文模式不能为空")
     @Pattern(regexp = "voice|data", message = "报文模式只能是 voice 或 data")

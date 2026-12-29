@@ -25,7 +25,8 @@
 </template>
 
 <script setup>
-import { fetchRecording } from '@/api/http'
+import { pcmToWavBlob } from './pcm'
+import { fetchRecording, fetchAttachment } from '@/api/http'
 import { nextTick, computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { VideoPause, VideoPlay } from '@element-plus/icons-vue'
@@ -33,6 +34,7 @@ import { useVolume } from '@/composables/useVolume.js'
 
 const props = defineProps({
     recorded: Boolean,
+    fileName: String,
     src: { type: String, default: '' },
     duration: { type: [String, Number], default: '' },
     size: { type: String, default: '' },
@@ -133,7 +135,9 @@ async function startAudio() {
         loading = true
         const path = props.src
         try {
-            const blob = await fetchRecording(path)
+            const uploaded = path.startsWith('/messages/attachments/')
+            let blob = uploaded ? await fetchAttachment(path) : await fetchRecording(path)
+            if (uploaded && /\.pcm$/i.test(props.fileName)) blob = pcmToWavBlob(await blob.arrayBuffer())
             if (path !== props.src || el !== audioEl.value) return
             localUrl.value = URL.createObjectURL(blob)
             await nextTick()
@@ -180,7 +184,7 @@ function toggle() {
     emit('play')
     if (props.recorded && !props.src) return ElMessage.error('缺少真实录音')
     if (hasAudio.value) startAudio()
-    else if (totalSeconds.value) startSim()
+    else if (totalSeconds.value) ElMessage.info('此记录缺少真实录音')
     else ElMessage.info('此记录缺少音频源与时长，无法回放')
 }
 

@@ -103,6 +103,7 @@ CREATE TABLE IF NOT EXISTS `comm_message`
 CREATE TABLE IF NOT EXISTS `work_config`
 (
     `id`                  BIGINT      NOT NULL COMMENT '主键，固定为 1',
+    `network_id`          VARCHAR(16) NOT NULL DEFAULT '0' COMMENT '本站唯一编号',
     `waveform`            VARCHAR(16)          DEFAULT NULL COMMENT '波形',
     `message_mode`        VARCHAR(8)           DEFAULT NULL COMMENT 'voice/data',
     `rate_bps`            INT                  DEFAULT NULL COMMENT '速率（bps）',
@@ -117,6 +118,14 @@ CREATE TABLE IF NOT EXISTS `work_config`
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4
   COLLATE = utf8mb4_general_ci COMMENT ='电台工作配置';
+
+-- 已有库保留工作参数
+SET @station_sql = IF(EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
+    AND table_name='work_config' AND column_name='network_id'), 'SELECT 1',
+    'ALTER TABLE work_config ADD COLUMN network_id VARCHAR(16) NOT NULL DEFAULT ''0''');
+PREPARE station_migration FROM @station_sql;
+EXECUTE station_migration;
+DEALLOCATE PREPARE station_migration;
 
 -- 5. 网络配置（单行，id = 1）
 CREATE TABLE IF NOT EXISTS `network_config`

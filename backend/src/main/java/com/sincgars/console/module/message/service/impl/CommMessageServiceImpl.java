@@ -7,7 +7,11 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.sincgars.console.common.api.PageResult;
 import com.sincgars.console.common.exception.BusinessException;
 import com.sincgars.console.common.util.PageUtils;
-import com.sincgars.console.common.ws.SocketSessionRegistry;
+import com.sincgars.console.module.radio.bridge.RadioBridgeClient;
+import com.sincgars.console.module.radio.bridge.RadioPacket;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
+import java.util.UUID;
 import com.sincgars.console.module.message.dto.CallRecordRequest;
 import com.sincgars.console.module.message.dto.MessageQuery;
 import com.sincgars.console.module.message.dto.MessageSendRequest;
@@ -32,10 +36,12 @@ import java.util.concurrent.ThreadLocalRandom;
 public class CommMessageServiceImpl extends ServiceImpl<CommMessageMapper, CommMessage>
         implements CommMessageService {
 
-    private final SocketSessionRegistry socketSessionRegistry;
+    private final RadioBridgeClient bridge;
+    private final ObjectMapper json;
 
-    public CommMessageServiceImpl(SocketSessionRegistry socketSessionRegistry) {
-        this.socketSessionRegistry = socketSessionRegistry;
+    public CommMessageServiceImpl(RadioBridgeClient bridge, ObjectMapper json) {
+        this.bridge = bridge;
+        this.json = json;
     }
 
     @Override
@@ -76,11 +82,31 @@ public class CommMessageServiceImpl extends ServiceImpl<CommMessageMapper, CommM
     @Override
     @Transactional(rollbackFor = Exception.class)
     public CommMessage sendMessage(MessageSendRequest request) {
+        String id = UUID.randomUUID().toString();
+        bridge.claim("data", id);
+        try {
+            CommMessage message = build(request, bridge.networkId(), id, true);
+            byte[] body = json.writeValueAsBytes(request);
+            bridge.transmit(id, new RadioPacket(RadioPacket.MESSAGE, bridge.networkId(), id, 0, body).encode());
+            save(message);
+            return message;
+        } catch (IOException ex) {
+            throw BusinessException.conflict("本站发送失败：" + ex.getMessage());
+        } finally {
+            bridge.release(id);
+        }
+    }
+
+    public static CommMessage build(MessageSendRequest request, String source, String id, boolean sent) {
+        if (!"text".equals(request.getMsgType()) && !"location".equals(request.getMsgType()))
+            throw BusinessException.badRequest("请通过数据附件或实时话音发送");
         validatePayload(request);
         CommMessage message = new CommMessage();
-        message.setMsgNo(generateMsgNo());
-        message.setDirection("send");
-        message.setSenderType("self");
+        message.setMsgNo("MSG-" + id);
+        message.setDirection(sent ? "send" : "receive");
+        message.setSenderType(sent ? "self" : "radio");
+        message.setRadioCode(source);
+        message.setRadioName("电台" + source);
         message.setMsgType(request.getMsgType());
         message.setContent(request.getContent());
         message.setDuration(request.getDuration());
@@ -94,53 +120,15 @@ public class CommMessageServiceImpl extends ServiceImpl<CommMessageMapper, CommM
         message.setAccuracy(request.getAccuracy());
         message.setMentions(StringUtils.hasText(request.getMentions()) ? request.getMentions() : "");
         message.setQuoteContent(request.getQuoteContent());
-        message.setIsRead(1);
+        message.setIsRead(sent ? 1 : 0);
         message.setIsFavorite(0);
         message.setSentAt(LocalDateTime.now());
-        save(message);
         return message;
     }
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
     public CommMessage recordCall(CallRecordRequest request) {
-        CommMessage message = new CommMessage();
-        message.setMsgNo(generateMsgNo());
-        message.setDirection("receive");
-        message.setSenderType("radio");
-        message.setRadioCode(request.getRadioCode());
-        message.setRadioName(request.getRadioName());
-        message.setMsgType("audio");
-        message.setContent(StringUtils.hasText(request.getContent())
-                ? request.getContent() : "PCM 话音 · 对方发起呼叫");
-        message.setDuration(request.getDuration());
-        message.setFileSize(request.getFileSize());
-        message.setMimeType(StringUtils.hasText(request.getMimeType())
-                ? request.getMimeType() : "audio/wav");
-        message.setSampleRate(StringUtils.hasText(request.getSampleRate())
-                ? request.getSampleRate() : "16 kHz");
-        message.setMentions("");
-        message.setIsRead(0);
-        message.setIsFavorite(0);
-        message.setSentAt(LocalDateTime.now());
-        save(message);
-        socketSessionRegistry.broadcast("radioComm", callPayload(message));
-        return message;
-    }
-
-    private Map<String, Object> callPayload(CommMessage message) {
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("id", message.getId());
-        payload.put("code", message.getRadioCode());
-        payload.put("name", message.getRadioName());
-        payload.put("type", message.getMsgType());
-        payload.put("direction", message.getDirection());
-        payload.put("content", message.getContent());
-        payload.put("duration", message.getDuration());
-        payload.put("size", message.getFileSize());
-        payload.put("mime", message.getMimeType());
-        payload.put("sentAt", message.getSentAt() == null ? null : message.getSentAt().toString());
-        return payload;
+        throw BusinessException.conflict("话音记录仅由本站真实收发生成");
     }
 
     @Override
@@ -185,7 +173,7 @@ public class CommMessageServiceImpl extends ServiceImpl<CommMessageMapper, CommM
         return count(VoiceArchive.visible().eq(CommMessage::getIsRead, 0));
     }
 
-    private void validatePayload(MessageSendRequest request) {
+    private static void validatePayload(MessageSendRequest request) {
         String type = request.getMsgType();
         if ("text".equals(type) && !StringUtils.hasText(request.getContent())) {
             throw BusinessException.badRequest("文本消息内容不能为空");
@@ -199,7 +187,4 @@ public class CommMessageServiceImpl extends ServiceImpl<CommMessageMapper, CommM
         }
     }
 
-    private String generateMsgNo() {
-        return "M" + System.currentTimeMillis() + ThreadLocalRandom.current().nextInt(1000, 9999);
-    }
 }

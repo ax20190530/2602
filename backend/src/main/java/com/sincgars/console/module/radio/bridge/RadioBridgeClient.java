@@ -18,7 +18,10 @@ import java.io.OutputStreamWriter;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
-import java.time.LocalDateTime;
+import com.sincgars.console.module.device.entity.WorkConfig;
+import com.sincgars.console.common.exception.BusinessException;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -34,12 +37,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 
-/**
- * C++ 电台桥接客户端：与一个或多个 radio_bridge 保持长连接，按 NDJSON（每行一条 JSON）收发。
- *
- * <p>默认第一个节点为主节点（发送端 127.0.0.1:9100），负责 txData、话音下发、附件回传与状态查询；
- * 其余节点（如接收端 127.0.0.1:9101）只接收其主动上报的 rxData/rxVoiceFile 等事件。</p>
- */
+/** 只有 recv 的主动事件可以建立接收记录。 */
 @Component
 public class RadioBridgeClient {
 
@@ -48,20 +46,133 @@ public class RadioBridgeClient {
     private final RadioBridgeProperties properties;
     private final SocketSessionRegistry registry;
     private final ObjectMapper objectMapper = new ObjectMapper();
-    private final ConcurrentHashMap<String, RxVoiceSession> rxVoiceSessions = new ConcurrentHashMap<>();
-    /** 话音 callId → 发送方 A 的 WebSocket 会话 ID：C++ 回环广播时排除 A 自己 */
-    private final ConcurrentHashMap<String, String> voiceOrigins = new ConcurrentHashMap<>();
-    private final AtomicLong requestId = new AtomicLong(0);
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread thread = new Thread(r, "radio-bridge-scheduler");
         thread.setDaemon(true);
         return thread;
     });
 
-    private volatile java.util.function.Consumer<JsonNode> relayListener = node -> {};
+    private volatile Consumer<JsonNode> voice = n -> {};
+    private volatile Consumer<byte[]> packets = b -> {};
+    public void onVoice(Consumer<JsonNode> fn) { voice = fn; }
+    public void onPacket(Consumer<byte[]> fn) { packets = fn; }
 
-    public void onRelay(java.util.function.Consumer<JsonNode> listener) {
-        relayListener = listener;
+    private volatile WorkConfig desired;
+    private volatile String reason = "等待本站配置";
+    private volatile String occupation = "";
+    private final AtomicLong epoch = new AtomicLong();
+    private boolean reapply;
+
+    public synchronized void login(Supplier<WorkConfig> load) {
+        if (!occupation.isEmpty()) reapply = true;
+        else configure(load.get());
+    }
+
+    public synchronized WorkConfig update(Supplier<WorkConfig> save) {
+        if (!occupation.isEmpty()) throw BusinessException.conflict("本站收发中，请结束或取消后再切换");
+        configure(save.get());
+        return desired;
+    }
+
+    // 每次配置或重连均作废旧回执。不阻塞读线程等待另一节点。
+    private synchronized void configure(WorkConfig work) {
+        desired = work;
+        long revision = epoch.incrementAndGet();
+        reason = "等待收发程序确认";
+        if (connections.size() != 2 || connections.stream().noneMatch(c -> "send".equals(c.name))
+                || connections.stream().noneMatch(c -> "recv".equals(c.name))) {
+            reason = "本站需要独立的 send 和 recv 节点";
+            return;
+        }
+        if (!connections.stream().allMatch(BridgeConnection::isConnected)) {
+            reason = "本站收发程序未全部连接";
+            return;
+        }
+        Map<String,Object> cmd = new LinkedHashMap<>();
+        cmd.put("type", "configure");
+        cmd.put("revision", revision);
+        cmd.put("networkId", work.getNetworkId());
+        cmd.put("mode", work.getMessageMode());
+        cmd.put("waveform", work.getWaveform());
+        cmd.put("rateBps", work.getRateBps());
+        cmd.put("radioVersion", work.getRadioVersion());
+        cmd.put("fskDeviationKhz", work.getFskDeviationKhz());
+        cmd.put("joinMode", work.getJoinMode());
+        cmd.put("channel", work.getChannel());
+        for (BridgeConnection c : connections) {
+            c.requestAsync(cmd).whenCompleteAsync((v, err) -> {
+                synchronized (RadioBridgeClient.this) {
+                    if (epoch.get() != revision) return;
+                    if (err == null && matchesReadback(cmd, c.name, v)) {
+                        c.confirmed = revision;
+                        if (ready(work.getMessageMode())) reason = "";
+                    } else {
+                        reason = c.name + " 配置失败：" + (err == null ? "回执不匹配" : err.getMessage());
+                        log.warn("{}", reason);
+                    }
+                }
+            }, scheduler);
+        }
+    }
+
+    private boolean matchesReadback(Map<String,Object> requested, String role, JsonNode reply) {
+        if (!"configured".equals(reply.path("type").textValue()) || !reply.path("ok").booleanValue()
+                || !role.equals(reply.path("role").textValue())) return false;
+        for (Map.Entry<String,Object> field : requested.entrySet()) {
+            if ("type".equals(field.getKey())) continue;
+            Object expected = field.getValue();
+            JsonNode actual = reply.path(field.getKey());
+            if (expected instanceof Number) {
+                if (!actual.isIntegralNumber() || !actual.canConvertToLong()
+                        || actual.longValue() != ((Number) expected).longValue()) return false;
+            } else if (expected == null || !expected.equals(actual.textValue())) return false;
+        }
+        return true;
+    }
+
+    private synchronized void invalidate(String message) {
+        epoch.incrementAndGet();
+        reason = message;
+    }
+
+    private synchronized void reconnected() {
+        if (desired == null) return;
+        if (occupation.isEmpty()) configure(desired);
+        else reapply = true;
+    }
+
+    public synchronized boolean ready(String mode) {
+        return desired != null && mode.equals(desired.getMessageMode()) && connections.size() == 2
+                && connections.stream().allMatch(n -> n.confirmed == epoch.get() && n.isConnected());
+    }
+
+    public synchronized Map<String,Object> state() {
+        Map<String,Object> out = new LinkedHashMap<>();
+        out.put("revision", epoch.get());
+        out.put("ready", ready("voice") || ready("data"));
+        out.put("mode", desired == null ? "" : desired.getMessageMode());
+        out.put("networkId", networkId());
+        out.put("reason", reason);
+        out.put("busy", occupation);
+        out.put("nodes", getNodesStatus());
+        return out;
+    }
+
+    public String networkId() { return desired == null ? "" : desired.getNetworkId(); }
+
+    public synchronized void claim(String mode, String key) {
+        if (!occupation.isEmpty()) throw BusinessException.conflict("本站正在收发，无法抢占");
+        if (!ready(mode)) throw BusinessException.conflict(reason.isEmpty() ? "请先切换到对应模式" : reason);
+        occupation = key;
+    }
+
+    public synchronized void release(String key) {
+        if (!occupation.equals(key)) return;
+        occupation = "";
+        if (reapply) {
+            reapply = false;
+            configure(desired);
+        }
     }
 
     private final List<BridgeConnection> connections = new ArrayList<>();
@@ -83,7 +194,7 @@ public class RadioBridgeClient {
         for (RadioBridgeProperties.Node node : nodes) {
             BridgeConnection connection = new BridgeConnection(node.getName(), node.getHost(), node.getPort());
             connections.add(connection);
-            if (primary == null) {
+            if ("send".equals(connection.name) || primary == null) {
                 primary = connection;
             }
         }
@@ -173,6 +284,7 @@ public class RadioBridgeClient {
             item.put("host", connection.host);
             item.put("port", connection.port);
             item.put("connected", connection.isConnected());
+            item.put("confirmed", connection.confirmed == epoch.get() && connection.isConnected());
             item.put("primary", connection == primary);
             result.add(item);
         }
@@ -186,37 +298,29 @@ public class RadioBridgeClient {
         return requirePrimary().request(body);
     }
 
-    /**
-     * 业务数据下发：{@code payload}（Base64）优先，否则按 UTF-8 发送 {@code text}。
-     */
-    public JsonNode sendData(String text, String base64Payload) throws IOException {
-        Map<String, Object> body = new LinkedHashMap<>();
+    public JsonNode transmit(String key, byte[] packet) throws IOException {
+        if (!occupation.equals(key) || !ready("data")) throw new IOException("数据模式尚未确认");
+        Map<String,Object> body = new LinkedHashMap<>();
         body.put("type", "txData");
-        if (StringUtils.hasText(base64Payload)) {
-            body.put("payload", base64Payload);
-        } else {
-            body.put("text", text);
-        }
-        return requirePrimary().request(body);
+        body.put("payload", Base64.getEncoder().encodeToString(packet));
+        JsonNode result = requirePrimary().request(body);
+        if (!"txDataResult".equals(result.path("type").asText()) || !result.path("ok").asBoolean()
+                || result.path("bytes").asInt() != packet.length || result.path("frames").asInt() <= 0)
+            throw new IOException("本端发送回执不匹配");
+        return result;
     }
 
-    /** 记录一次话音发送的源 WebSocket 会话，供 C++ 回环广播时排除回声 */
-    public void registerVoiceOrigin(String callId, String sessionId) {
-        if (StringUtils.hasText(callId) && StringUtils.hasText(sessionId)) {
-            voiceOrigins.put(callId, sessionId);
-        }
-    }
-
-    public void unregisterVoiceOrigin(String callId) {
-        if (StringUtils.hasText(callId)) {
-            voiceOrigins.remove(callId);
-        }
+    public JsonNode sendData(String text, String payload) throws IOException {
+        String key = java.util.UUID.randomUUID().toString();
+        claim("data", key);
+        try {
+            return transmit(key, payload == null ? text.getBytes(StandardCharsets.UTF_8) : Base64.getDecoder().decode(payload));
+        } finally { release(key); }
     }
 
     public CompletableFuture<JsonNode> startVoice(String callId, int sampleRate) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("type", "voiceStart");
-        body.put("relay", "group");
         body.put("callId", callId);
         body.put("sampleRate", sampleRate);
         return requestPrimaryAsync(body);
@@ -229,12 +333,11 @@ public class RadioBridgeClient {
      */
     public boolean sendVoiceFrame(String callId, int seq, String frameBase64) {
         BridgeConnection current = primary;
-        if (!properties.isEnabled() || current == null || !current.isConnected()) {
+        if (!occupation.equals(callId) || !ready("voice") || current == null || !current.isConnected()) {
             return false;
         }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("type", "voiceFrame");
-        body.put("relay", "group");
         body.put("callId", callId);
         body.put("seq", seq);
         body.put("frame", frameBase64);
@@ -247,42 +350,11 @@ public class RadioBridgeClient {
         }
     }
 
-    /**
-     * 上传前台话音文件到桥接：桥接端打印前 100 字节，并把原始文件按原格式保存到本地。
-     */
-    public JsonNode sendVoiceFile(String fileName, String base64Payload) throws IOException {
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("type", "voiceFile");
-        body.put("fileName", fileName);
-        body.put("payload", base64Payload);
-        return requirePrimary().request(body);
-    }
-
     public CompletableFuture<JsonNode> endVoice(String callId) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("type", "voiceEnd");
-        body.put("relay", "group");
         body.put("callId", callId);
         return requestPrimaryAsync(body);
-    }
-
-    /** 只有同一任务、同一序号且逐字节一致的 C++ 回传数据可以落盘。 */
-    public byte[] relayAttachment(String transfer, int seq, byte[] bytes, boolean last) throws IOException {
-        BridgeConnection current = requirePrimary();
-        if (!current.isConnected()) throw new IOException("C++ 未连接");
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("type", "attachmentChunk");
-        body.put("transfer", transfer);
-        body.put("seq", seq);
-        body.put("last", last ? 1 : 0);
-        body.put("data", java.util.Base64.getEncoder().encodeToString(bytes));
-        JsonNode reply = current.request(body);
-        if (!"attachmentResult".equals(reply.path("type").asText())
-                || !transfer.equals(reply.path("transfer").asText()) || seq != reply.path("seq").asInt(-1))
-            throw new IOException("附件分片回执不匹配");
-        byte[] returned = reply.path("data").binaryValue();
-        if (!java.util.Arrays.equals(bytes, returned)) throw new IOException("附件回传校验失败");
-        return returned;
     }
 
     private BridgeConnection requirePrimary() throws IOException {
@@ -308,211 +380,6 @@ public class RadioBridgeClient {
         return current.requestAsync(body);
     }
 
-    /** 处理桥接端主动上报的接收事件：C++/FPGA → 后台 → 前端 WebSocket */
-    private boolean handleAsyncEvent(String type, JsonNode node) {
-        // 组内话音只交仲裁器，绝不进入模拟来电的全量广播。
-        if ("group".equals(node.path("relay").asText()) || node.path("callId").asText().startsWith("ptt-")) {
-            relayListener.accept(node);
-            return true;
-        }
-        if ("rxData".equals(type)) {
-            handleRxData(node);
-            return true;
-        }
-        if ("rxVoiceStart".equals(type)) {
-            handleRxVoiceStart(node);
-            return true;
-        }
-        if ("rxVoiceFrame".equals(type)) {
-            handleRxVoiceFrame(node);
-            return true;
-        }
-        if ("rxVoiceEnd".equals(type)) {
-            handleRxVoiceEnd(node);
-            return true;
-        }
-        if ("rxVoiceFile".equals(type)) {
-            handleRxVoiceFile(node);
-            return true;
-        }
-        return false;
-    }
-
-    private void handleRxData(JsonNode node) {
-        String text = node.path("text").asText("");
-        if (!StringUtils.hasText(text)) {
-            return;
-        }
-        String code = radioCode(node);
-        String name = radioName(node, code);
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("code", code);
-        payload.put("name", name);
-        payload.put("type", "text");
-        payload.put("content", text);
-        payload.put("direction", "receive");
-        payload.put("sentAt", LocalDateTime.now().toString());
-        registry.broadcast("radioComm", payload);
-        log.info("电台桥接上传数据已推送到前台 code={} content={}", code, text);
-    }
-
-    private void handleRxVoiceStart(JsonNode node) {
-        String callId = node.path("callId").asText("");
-        if (!StringUtils.hasText(callId)) {
-            callId = "rx-" + requestId.incrementAndGet();
-        }
-        String code = radioCode(node);
-        String name = radioName(node, code);
-        rxVoiceSessions.put(callId, new RxVoiceSession(code, name));
-
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("from", name);
-        payload.put("code", code);
-        payload.put("callId", callId);
-        payload.put("sampleRate", 8000);
-        broadcastRxVoice(callId, "voiceStart", payload);
-        log.info("电台桥接上传话音开始 callId={} code={}", callId, code);
-    }
-
-    private void handleRxVoiceFrame(JsonNode node) {
-        String callId = node.path("callId").asText("");
-        String frame = node.path("frame").asText("");
-        if (!StringUtils.hasText(frame) || frame.length() > 1024) {
-            return;
-        }
-        RxVoiceSession session = rxVoiceSessions.get(callId);
-        String code = session != null ? session.code : radioCode(node);
-        String name = session != null ? session.name : radioName(node, code);
-        if (session != null) {
-            session.frames++;
-        }
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("from", name);
-        payload.put("code", code);
-        payload.put("callId", callId);
-        payload.put("seq", node.path("seq").asInt(0));
-        payload.put("frame", frame);
-        broadcastRxVoice(callId, "voiceFrame", payload);
-    }
-
-    private void handleRxVoiceEnd(JsonNode node) {
-        String callId = node.path("callId").asText("");
-        RxVoiceSession session = rxVoiceSessions.remove(callId);
-        String code = session != null ? session.code : radioCode(node);
-        String name = session != null ? session.name : radioName(node, code);
-
-        Map<String, Object> stop = new LinkedHashMap<>();
-        stop.put("from", name);
-        stop.put("code", code);
-        stop.put("callId", callId);
-        broadcastRxVoice(callId, "voiceStop", stop);
-
-        int frames = session != null ? session.frames : 0;
-        int durationMs = node.path("durationMs").asInt(frames * 20);
-        int seconds = Math.max(1, (int) Math.ceil(durationMs / 1000.0));
-        String duration = String.format("%02d:%02d", seconds / 60, seconds % 60);
-
-        Map<String, Object> audio = new LinkedHashMap<>();
-        audio.put("code", code);
-        audio.put("name", name);
-        audio.put("type", "audio");
-        audio.put("content", "实时话音 · 电台桥接上传");
-        audio.put("duration", duration);
-        audio.put("mime", "audio/wav");
-        audio.put("direction", "receive");
-        audio.put("sentAt", LocalDateTime.now().toString());
-        broadcastRxVoice(callId, "radioComm", audio);
-        voiceOrigins.remove(callId);
-        log.info("电台桥接上传话音结束 callId={} frames={} duration={}", callId, frames, duration);
-    }
-
-    /** 按 callId 对应的发送方会话排除 A，广播给所有其它在线会话；无来源时全量广播 */
-    private void broadcastRxVoice(String callId, String type, Map<String, Object> payload) {
-        String originSessionId = StringUtils.hasText(callId) ? voiceOrigins.get(callId) : null;
-        if (StringUtils.hasText(originSessionId)) {
-            registry.broadcastExcept(originSessionId, type, payload);
-        } else {
-            registry.broadcast(type, payload);
-        }
-    }
-
-    /** 处理桥接端上传的本地话音文件：转为前台可直接播放的 data URL 话音记录并广播 */
-    private void handleRxVoiceFile(JsonNode node) {
-        String fileName = node.path("fileName").asText("voice.wav");
-        String payload = node.path("payload").asText("").trim();
-        if (!StringUtils.hasText(payload) || payload.length() > 32 * 1024 * 1024) {
-            log.warn("电台桥接上传话音文件无效或过大: fileName={} payloadLength={}",
-                    fileName, payload.length());
-            return;
-        }
-        byte[] audioBytes;
-        try {
-            audioBytes = Base64.getDecoder().decode(payload);
-        } catch (IllegalArgumentException e) {
-            log.warn("电台桥接上传话音文件 Base64 非法: fileName={}", fileName);
-            return;
-        }
-        if (audioBytes.length == 0) {
-            return;
-        }
-        String code = radioCode(node);
-        String name = radioName(node, code);
-        int durationMs = node.path("durationMs").asInt(0);
-        int seconds = Math.max(1, (int) Math.ceil(durationMs / 1000.0));
-        String duration = String.format("%02d:%02d", seconds / 60, seconds % 60);
-        String mime = node.path("mime").asText("audio/wav");
-        if (!StringUtils.hasText(mime)) {
-            mime = "audio/wav";
-        }
-
-        Map<String, Object> audio = new LinkedHashMap<>();
-        audio.put("code", code);
-        audio.put("name", name);
-        audio.put("type", "audio");
-        audio.put("content", "话音文件 · " + fileName);
-        audio.put("duration", duration);
-        audio.put("size", formatFileSize(audioBytes.length));
-        audio.put("mime", mime);
-        audio.put("direction", "receive");
-        audio.put("sentAt", LocalDateTime.now().toString());
-        audio.put("src", "data:" + mime + ";base64," + payload);
-        audio.put("autoPlay", Boolean.TRUE);
-        registry.broadcast("radioComm", audio);
-        log.info("电台桥接上传话音文件已推送到前台 fileName={} bytes={} duration={}",
-                fileName, audioBytes.length, duration);
-    }
-
-    private static String formatFileSize(int bytes) {
-        if (bytes < 1024 * 1024) {
-            return Math.max(1, Math.round(bytes / 1024.0f)) + " KB";
-        }
-        return String.format("%.1f MB", bytes / (1024.0 * 1024.0));
-    }
-
-    private static String radioCode(JsonNode node) {
-        String code = node.path("radioCode").asText("");
-        return StringUtils.hasText(code) ? code : "02";
-    }
-
-    private static String radioName(JsonNode node, String code) {
-        String name = node.path("radioName").asText("");
-        return StringUtils.hasText(name) ? name : "电台" + code;
-    }
-
-    private static final class RxVoiceSession {
-        private final String code;
-        private final String name;
-        private int frames;
-
-        private RxVoiceSession(String code, String name) {
-            this.code = code;
-            this.name = name;
-        }
-    }
-
-    /**
-     * 单个桥接节点连接：维护自己的 socket、写锁、请求 id 与待响应表。
-     */
     private final class BridgeConnection {
         private final String name;
         private final String host;
@@ -523,6 +390,7 @@ public class RadioBridgeClient {
         private volatile Socket socket;
         private volatile BufferedWriter writer;
         private volatile boolean connected = false;
+        private volatile long confirmed = -1;
         private volatile String lastConnectError;
 
         private BridgeConnection(String name, String host, int port) {
@@ -585,6 +453,7 @@ public class RadioBridgeClient {
                     this.writer = newWriter;
                 }
                 connected = true;
+                scheduler.execute(RadioBridgeClient.this::reconnected);
                 lastConnectError = null;
 
                 Thread readerThread = new Thread(() -> readLoop(newSocket, reader), "radio-bridge-reader-" + name);
@@ -606,7 +475,7 @@ public class RadioBridgeClient {
                 String line;
                 while (running && (line = reader.readLine()) != null) {
                     if (!line.trim().isEmpty()) {
-                        handleLine(line);
+                        if (socket == source) handleLine(line);
                     }
                 }
             } catch (IOException e) {
@@ -623,6 +492,7 @@ public class RadioBridgeClient {
         private synchronized void closeQuietly(String reason) {
             Socket current = this.socket;
             connected = false;
+            invalidate(reason);
             this.socket = null;
             synchronized (writeLock) {
                 this.writer = null;
@@ -654,7 +524,12 @@ public class RadioBridgeClient {
                 return;
             }
             String type = node.path("type").asText("");
+            if (node.has("id") && (!node.path("id").isIntegralNumber() || !node.path("id").canConvertToLong())) return;
             long id = node.path("id").asLong(0);
+            if ("configurationLost".equals(type) && name.equals(node.path("role").textValue())) {
+                invalidate(name + " 配置失效，请重新确认本站模式");
+                return;
+            }
             if (id > 0) {
                 CompletableFuture<JsonNode> future = pending.remove(id);
                 if (future != null) {
@@ -667,13 +542,17 @@ public class RadioBridgeClient {
                     return;
                 }
             }
-            if (handleAsyncEvent(type, node)) {
-                return;
-            }
-            if ("error".equals(type)) {
-                log.debug("电台桥接节点[{}]异步错误: {}", name, node.path("message").asText(""));
-            } else {
-                log.debug("电台桥接节点[{}]异步消息: {}", name, line);
+            if (id != 0) return;
+            try {
+                if ("recv".equals(name) && "rxPacket".equals(type) && ready("data")) {
+                    packets.accept(node.path("payload").binaryValue());
+                } else if ("recv".equals(name) && type.startsWith("rxVoice") && ready("voice")) {
+                    voice.accept(node);
+                } else if ("send".equals(name) && "error".equals(type)) {
+                    voice.accept(node);
+                }
+            } catch (Exception ex) {
+                log.warn("桥接事件处理失败 [{}] {}", name, type, ex);
             }
         }
 
@@ -708,7 +587,7 @@ public class RadioBridgeClient {
             envelope.put("id", id);
             pending.put(id, future);
             try {
-                if (!"group".equals(body.get("relay"))) ensureConnected();
+                if (!isConnected()) throw new IOException("桥接断开");
                 writeLine(envelope);
             } catch (IOException e) {
                 pending.remove(id);

@@ -5,8 +5,8 @@ import { socket } from '@/utils/socket'
 import { getToken } from '@/utils/authToken'
 import { voiceDevice } from '@/utils/voiceDevice'
 
-// 公共组只使用 /socket。录音消息的 MediaRecorder 由 RadioComposer 独立管理。
-export function createIntercom({ volume, onGrant, onEnd, onReceive, warn }) {
+// 订阅与接收归档不依赖浏览器播放权限。
+export function createIntercom({ volume, playback, onGrant, onEnd, onReceive, warn }) {
     const joined = ref(false)
     const pending = ref(false)
     const bridgeOnline = ref(false)
@@ -19,12 +19,14 @@ export function createIntercom({ volume, onGrant, onEnd, onReceive, warn }) {
     }
 
     function join() {
-        if (!enabled || !ready || !socket.isConnected) return
+        if (!enabled || !socket.isConnected) return
         send('voiceJoin', { token: getToken(), device: voiceDevice() })
     }
 
     async function enable() {
+        if (enabled) return
         enabled = true
+        join()
         try {
             if (!window.isSecureContext) throw new Error('实时话音需要 HTTPS 或 localhost')
             if (!voiceDevice() || !getToken()) throw new Error('请允许本地存储并重新登录')
@@ -33,12 +35,11 @@ export function createIntercom({ volume, onGrant, onEnd, onReceive, warn }) {
             output = ctx.createGain()
             output.gain.value = volume.value / 100
             output.connect(ctx.destination)
-            await audio.resume()
+            if (playback.value) audio.resume().catch(() => {})
             if (ctx !== audio) return
             await audio.audioWorklet.addModule(workletUrl)
             if (ctx !== audio) return
             ready = true
-            join()
         } catch (e) {
             if (enabled) warn(e.message || '音频初始化失败', true)
         }
@@ -62,6 +63,7 @@ export function createIntercom({ volume, onGrant, onEnd, onReceive, warn }) {
 
     async function press() {
         if (tx) return
+        if (!ready) return warn('音频未就绪，请检查 HTTPS 和麦克风权限')
         if (!joined.value) return warn('实时话音尚未连接')
         if (!bridgeOnline.value) return warn('C++ 话音桥接未连接')
         if (rx) return warn('当前正在收话，请稍后重新按住')
@@ -104,8 +106,12 @@ export function createIntercom({ volume, onGrant, onEnd, onReceive, warn }) {
         }
     }
 
+    let drainTimer
+    let idleTimer
     function stopPlayback() {
-        playing.forEach(source => source.stop())
+        clearTimeout(idleTimer)
+        clearTimeout(drainTimer)
+        playing.forEach(source => { source.onended = null; source.stop() })
         playing.clear()
         nextTime = 0
         rx = null
@@ -134,7 +140,7 @@ export function createIntercom({ volume, onGrant, onEnd, onReceive, warn }) {
             if (!enabled) return
             joined.value = true
             bridgeOnline.value = connected
-            if (!connected) warn('C++ 话音桥接未连接，恢复后可重新按住')
+
         },
         voiceBridge(connected) { bridgeOnline.value = connected },
         voiceGranted(p) {
@@ -152,37 +158,54 @@ export function createIntercom({ volume, onGrant, onEnd, onReceive, warn }) {
         },
         voiceSaveError(message) { warn(message) },
         voiceStart(p) {
-            if (!joined.value) return
-            // 保留 C++ 控制台独立测试音。公共组优先，测试音永不进入组内录音。
-            if (p.relay !== 'group' && (tx || rx || !p.callId?.startsWith('cpp-voice-'))) return
+            if (!enabled || !joined.value) return
             if (rx) stopPlayback()
             if (tx) release(true)
-            rx = { id: p.callId, seq: 0 }
+            rx = { id: p.callId, seq: 0, play: playback.value }
+            onReceive(true, false)
+            idleTimer = setTimeout(stopPlayback, 8000)
         },
         voiceFrame(p) {
-            if (!rx || p.callId !== rx.id || p.seq !== rx.seq) return
-            rx.seq++
-            if (ctx.state !== 'running') return warn('浏览器限制播放，请重新开启实时话音', true)
-            const pcm = decodeAlaw(base64ToBytes(p.frame))
-            const buffer = ctx.createBuffer(1, pcm.length, ALAW_AUDIO.sampleRate)
-            const data = buffer.getChannelData(0)
-            for (let i = 0; i < pcm.length; i++) data[i] = pcm[i] / 32768
-            const source = ctx.createBufferSource()
-            source.buffer = buffer
-            source.connect(output)
-            playing.add(source)
-            source.onended = () => playing.delete(source)
-            if (nextTime < ctx.currentTime + 0.01) nextTime = ctx.currentTime + 0.08
-            source.start(nextTime)
-            if (rx.seq === 1) onReceive(true, p.relay === "group")
-            nextTime += buffer.duration
+            if (!rx || p.callId !== rx.id || rx.ended || p.seq < rx.seq) return
+            rx.seq = p.seq + 1
+            clearTimeout(idleTimer)
+            idleTimer = setTimeout(stopPlayback, 8000)
+            if (!rx.play) return
+            try {
+                if (ctx?.state !== 'running') throw new Error()
+                const pcm = decodeAlaw(base64ToBytes(p.frame))
+                const buffer = ctx.createBuffer(1, pcm.length, ALAW_AUDIO.sampleRate)
+                const data = buffer.getChannelData(0)
+                for (let i = 0; i < pcm.length; i++) data[i] = pcm[i] / 32768
+                const source = ctx.createBufferSource()
+                source.buffer = buffer
+                source.connect(output)
+                playing.add(source)
+                source.onended = () => {
+                    playing.delete(source)
+                    if (rx?.id === p.callId && rx.ended && !playing.size) stopPlayback()
+                }
+                if (nextTime < ctx.currentTime + 0.01) nextTime = ctx.currentTime + 0.08
+                source.start(nextTime)
+                nextTime += buffer.duration
+                if (!rx.started) {
+                    rx.started = true
+                    onReceive(true, true, p.radioCode)
+                }
+            } catch {
+                rx.play = false
+                onReceive(true, false)
+                warn('浏览器播放失败，仍在接收，可稍后从通讯列表回放')
+            }
         },
         voiceStop(p) {
             if (tx?.request === p.request && p.request) release(false, false)
             if (rx?.id !== p.callId) return
-            rx = null
-            onReceive(false)
-            if (p.interrupted) stopPlayback()
+            clearTimeout(idleTimer)
+            rx.ended = true
+            if (p.interrupted || !playing.size) return stopPlayback()
+            // 正常通过最后一个播放节点的 ended 解锁，音频设备异常时兜底。
+            drainTimer = setTimeout(stopPlayback, Math.max(0, nextTime - ctx.currentTime) * 1000 + 2500)
         },
     }
     Object.entries(events).forEach(([type, fn]) => socket.on(type, fn))
@@ -191,5 +214,6 @@ export function createIntercom({ volume, onGrant, onEnd, onReceive, warn }) {
         Object.entries(events).forEach(([type, fn]) => socket.off(type, fn))
     }
     return { enable, disable, dispose, press, release, joined, pending, bridgeOnline,
+        resume() { ctx?.resume().catch(() => {}) },
         setVolume(v) { if (output) output.gain.value = v / 100 } }
 }

@@ -1,5 +1,7 @@
 package com.sincgars.console.module.auth.controller;
 
+import com.sincgars.console.module.radio.bridge.RadioBridgeClient;
+import com.sincgars.console.module.device.service.DeviceConfigService;
 import com.sincgars.console.common.api.R;
 import com.sincgars.console.module.auth.dto.LoginRequest;
 import com.sincgars.console.module.auth.dto.LoginResponse;
@@ -21,16 +23,22 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/auth")
 public class AuthController {
 
+    private final RadioBridgeClient bridge;
+    private final DeviceConfigService configs;
     private final AuthService authService;
 
-    public AuthController(AuthService authService) {
+    public AuthController(AuthService authService, RadioBridgeClient bridge, DeviceConfigService configs) {
+        this.bridge = bridge;
+        this.configs = configs;
         this.authService = authService;
     }
 
     @Operation(summary = "用户登录", description = "校验用户名与密码，成功返回 JWT 令牌与用户信息")
     @PostMapping("/login")
     public R<LoginResponse> login(@Valid @RequestBody LoginRequest request) {
-        return R.ok(authService.login(request));
+        LoginResponse result = authService.login(request);
+        bridge.login(configs::getWorkConfig);
+        return R.ok(result);
     }
 
     @Operation(summary = "获取当前登录用户", description = "根据请求头中的令牌返回当前登录用户的基本信息")

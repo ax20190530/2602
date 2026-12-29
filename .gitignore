@@ -28,5 +28,6 @@ logs/
 .uploads/
 backend.zip
 web.zip
+归档.zip
 *.tar.gz
 bridge/build/

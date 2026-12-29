@@ -19,6 +19,7 @@ const FSK_TEXT = { 5: "±5K", 10: "±10K" };
 /** 后端工作配置 → 界面表单字段 */
 function toConfigData(raw = {}) {
   return {
+    networkId: String(raw.networkId ?? "0"),
     waveform: raw.waveform || "数据模式-定频-密文",
     messageType: MESSAGE_MODE_TEXT[raw.messageMode] || "数据",
     dataRate: raw.rateBps ? `${raw.rateBps}bps` : "2400bps",
@@ -33,6 +34,7 @@ function toConfigData(raw = {}) {
 function toWorkPayload(data = {}) {
   const rate = parseInt(data.dataRate, 10);
   return {
+    networkId: String(data.networkId ?? "0").trim(),
     waveform: data.waveform || "数据模式-定频-密文",
     messageMode: data.messageType === "话音" ? "voice" : "data",
     rateBps: Number.isFinite(rate) ? rate : 2400,
@@ -79,8 +81,7 @@ export const useConfigStore = defineStore("config", () => {
 
   /** 保存工作配置 PUT /config/work（以当前 configData 为准） */
   const saveWorkConfig = async (patch = null) => {
-    if (patch) updateConfig(patch);
-    const data = await updateWorkConfigApi(toWorkPayload(configData));
+    const data = await updateWorkConfigApi(toWorkPayload({ ...configData, ...patch }));
     workConfig.value = data || null;
     if (data) updateConfig(toConfigData(data));
     return data;

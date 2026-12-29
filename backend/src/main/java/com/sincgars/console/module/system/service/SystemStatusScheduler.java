@@ -11,7 +11,6 @@ import org.springframework.stereotype.Component;
  *
  * <p>事件名 {@code systemStatus}，payload 与 GET /system/status 一致。</p>
  */
-@Component
 @Profile("dev")
 @ConditionalOnProperty(name = "app.demo.status-push-enabled", havingValue = "true", matchIfMissing = true)
 public class SystemStatusScheduler {

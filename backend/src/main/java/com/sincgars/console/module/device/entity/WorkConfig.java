@@ -18,6 +18,9 @@ public class WorkConfig extends BaseEntity {
     @Schema(description = "波形", example = "SINCGARS")
     private String waveform;
 
+    /** 显控网络 ID 是本站编号，保留前导零。 */
+    private String networkId;
+
     /** voice / data */
     @Schema(description = "报文模式：voice 话音 / data 数据", example = "voice")
     private String messageMode;

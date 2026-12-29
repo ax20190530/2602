@@ -46,8 +46,8 @@
                 </el-popover>
 
                 <span class="mode-chip"><i></i>工作状态 {{ profile.workStatus }}</span>
-                <span class="meta-chip">电台 IP {{ profile.localIp }}</span>
-                <span class="meta-chip">电台 ID {{ profile.localId }}</span>
+                <span class="meta-chip">电台 IP {{ stationConfig.networkConfig.ip || '—' }}</span>
+                <span class="meta-chip">电台 ID {{ stationConfig.configData.networkId }}</span>
 
 
             </div>
@@ -173,7 +173,8 @@
                         <!-- 语音：内嵌播放器（进度可拖拽、音量联动） -->
                         <template v-if="row.type === 'audio'">
                             <span v-if="row.content === '实时话音（中断）'">中断</span>
-                            <VoiceMessagePlayer :recorded="row.msgNo?.startsWith('PTT-')" :src="row.src" :duration="row.duration" :size="row.size"
+                            <el-button v-if="row.msgNo?.startsWith('ATT-')" link type="primary" @click.stop="openAttachment(row,true)">下载</el-button>
+                            <VoiceMessagePlayer :file-name="row.content" :recorded="row.msgNo?.startsWith('PTT-') || row.msgNo?.startsWith('ATT-')" :src="row.src" :duration="row.duration" :size="row.size"
                                 :mime="row.mime || ''" @play="clearNew(row)" />
                         </template>
                         <template v-else-if="row.msgNo?.startsWith('ATT-')">
@@ -220,11 +221,7 @@
 
         <!-- 输入区 -->
         <RadioComposer ref="composerRef" :radios="radios" @send="handleSend" @media="handleMedia"
-            @action="handleTool" @incoming-call="handleIncomingCall" @incoming-call-complete="handleIncomingCallComplete" />
-        <!-- PCM 话音对讲引擎：UI 已收拢到输入区底部通联栏，此处仅保留连接与报文收发 -->
-        <div class="voice-engine" aria-hidden="true">
-            <VoiceCall ref="voice" @text="receiveText" />
-        </div>
+            :transfer="transfer" @action="handleTool" />
 
         <!-- 放大阅读 -->
         <el-dialog v-model="zoomVisible" width="560px" align-center class="zoom-dialog" :show-close="false">
@@ -275,12 +272,12 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import {
     ArrowDown, Back, ChatLineSquare, Clock, Close, Delete, DocumentCopy, List, Loading, Select,
 } from '@element-plus/icons-vue'
-import VoiceCall from './VoiceCall.vue'
+import { useConfigStore } from '@/store/config'
 import RadioComposer from './RadioComposer.vue'
 import RadioLightbox from './RadioLightbox.vue'
 import RadioStationCard from './RadioStationCard.vue'
 import VoiceMessagePlayer from './VoiceMessagePlayer.vue'
-import { renderSimulatedSpeech } from '@/utils/simulatedVoice.js'
+
 import {
     CHAT_PROFILE, MENTION_ALL, mapMessage, messageCopyText, quoteSummary, useRadioChat,
 } from '@/composables/useRadioChat.js'
@@ -288,7 +285,7 @@ import { useMapFocus } from '@/composables/useMapFocus.js'
 import { useRadioHighlight } from '@/composables/useRadioHighlight.js'
 import { socket } from '@/utils/socket'
 import { buildRadioSocketUrl } from '@/api/config'
-import { pageMessages, sendRadioData } from '@/api/radioComm'
+import { pageMessages } from '@/api/radioComm'
 import { getToken } from '@/utils/authToken'
 import { voiceDevice } from '@/utils/voiceDevice'
 import { request, toErrorMessage, uploadAttachment, fetchAttachment } from '@/api/http'
@@ -307,7 +304,15 @@ const scrollEl = ref(null)
 const tableRef = ref(null)
 const chatBodyRef = ref(null)
 const composerRef = ref(null)
-const voice = ref(null)
+const transfer = ref(null)
+const stationConfig = useConfigStore()
+function transferProgress(p) {
+    if (['done','cancelled','failed'].includes(p.status)) {
+        if (transfer.value?.id === p.id) transfer.value = null
+        if (p.direction === 'receive' && p.status !== 'done')
+            ElMessage.warning(p.status === 'cancelled' ? '对方已取消发送' : '接收中断，未生成完整文件')
+    } else transfer.value = p
+}
 
 
 
@@ -366,29 +371,8 @@ function clearNew(message) {
     if (message.id !== undefined) markRead(message.id)
 }
 
-// 未开实时模式时，其他电台的呼叫仅入列，不阻断当前操作；记录同步落库
-async function handleIncomingCall(payload) {
-    try {
-        await recordIncomingCall(payload)
-    } catch (error) {
-        // 后端不可用时保留本地记录，避免通话从列表丢失
-        receiveCall(payload)
-    }
-}
-
-// 实时模式全屏接听结束后，把通话记录落库并用已渲染好的 simulated WAV 回放
-async function handleIncomingCallComplete({ code, name, duration, src, size, mime } = {}) {
-    if (!src) return
-    const payload = { code, name, duration, src, size, mime }
-    try {
-        await recordIncomingCall({ ...payload, content: 'PCM 话音 · 实时接收' })
-        ElMessage.success('对讲已结束，可在通讯列表中回放')
-    } catch (error) {
-        receiveCall(payload).content = 'PCM 话音 · 实时接收'
-        ElMessage.warning('对讲已结束，通话记录暂未同步到服务器')
-    }
-}
 function peerLabel(message) {
+    if (message.from !== 'self' && message.name) return message.name
     if (message.msgNo?.startsWith('ATT-')) return '公共组'
     if (message.msgNo?.startsWith('PTT-')) return '公共对讲组'
     if (message.from !== 'self') return message.name || '—'
@@ -621,7 +605,7 @@ async function openAttachment(message, download = false) {
 }
 
 function openDetail(message) {
-    if (message.msgNo?.startsWith('ATT-')) return openAttachment(message)
+    if (message.msgNo?.startsWith('ATT-')) return message.type === 'audio' ? undefined : openAttachment(message)
     if (['audio', 'image', 'video'].includes(message.type)) {
         mediaMessage.value = message
     } else {
@@ -723,6 +707,8 @@ function onAttachmentJoined(ok) {
 }
 
 onMounted(async () => {
+    socket.on('transfer', transferProgress)
+    socket.on('voiceSaved', onRecordSaved)
     socket.on('open', joinAttachments)
     socket.on('attachmentJoined', onAttachmentJoined)
     socket.on('attachmentSaved', onRecordSaved)
@@ -745,56 +731,6 @@ onMounted(async () => {
         markAllRead()
     })
 
-    // 种子数据中 src 为空的音频记录：渲染 simulated WAV 注入 src，列表里点播放能听到
-    try {
-        await Promise.all(
-            messages.value
-                .filter(m => m.type === 'audio' && !m.src && !m.msgNo?.startsWith('PTT-'))
-                .map(async m => {
-                    const secs = typeof m.duration === 'number'
-                        ? m.duration
-                        : String(m.duration || '00:08').split(':').reduce((t, p) => t * 60 + Number(p || 0), 0) || 8
-                    const blob = await renderSimulatedSpeech(secs)
-                    m.src = URL.createObjectURL(blob)
-                    m.size = m.size || `${(blob.size / 1024).toFixed(0)} KB`
-                    m.mime = 'audio/wav'
-                }),
-        )
-
-    } catch (_) { /* 预渲染失败就让 src 留空 */ }
-
-    const handleRemoteMessage = (payload) => {
-        if (!payload?.code) return
-        // 接收消息只入列，不主动定位或移动地图；用户点击位置报文时再由 handleRowClick 触发定位
-        // 但拓扑图上要按“▲ 发射中”标出是哪个电台正在发信
-        highlightRadio({ code: payload.code, type: payload.type === 'audio' ? 'call' : 'message' })
-        // 按 type 分发：audio 走 receiveCall，其它类型统一走 receiveMessage
-        if (payload.type === 'audio') {
-            receiveCall(payload)
-            // C++ 桥接上传的本地 wav 自带可播放音频源：尝试自动播放，被浏览器策略拦截时仍可点列表播放
-            if (payload.autoPlay && payload.src) {
-                const audio = new Audio(payload.src)
-                const result = audio.play()
-                if (result?.catch) result.catch(() => {})
-            }
-            return
-        }
-        receiveMessage(payload)
-    }
-    socket.on('voiceSaved', onRecordSaved)
-    socket.on('radioComm', handleRemoteMessage)
-    window.__radioCommHandler = handleRemoteMessage
-
-    // 后台触发来电：POST /demo/incoming-call -> 广播 radioCall
-    const handleBackendCall = (payload) => {
-        // 来电即对方正在发话，拓扑图上同样显示“▲ 发射中”
-        if (payload?.code) highlightRadio({ code: payload.code, type: 'call' })
-        composerRef.value?.receiveIncomingCall(payload)
-    }
-    socket.on('radioCall', handleBackendCall)
-    window.__radioCallHandler = handleBackendCall
-
-
 })
 
 async function onRecordSaved({ id }) {
@@ -802,7 +738,14 @@ async function onRecordSaved({ id }) {
     try {
         await initialRecords
         const item = await request({ url: '/messages/' + id })
-        appendMessage(mapMessage(item, radios.value))
+        const received = mapMessage(item, radios.value)
+        if (appendMessage(received) && received.from !== 'self') {
+            if (received.code) highlightRadio({ code: received.code, type: received.type === 'audio' ? 'call' : 'message' })
+            const own = stationConfig.configData.networkId
+            if (received.mentions?.some(m => m === MENTION_ALL ||
+                (/^@电台[0-9]+$/.test(m) && m.slice(3).replace(/^0+(?=\d)/, '') === own.replace(/^0+(?=\d)/, ''))))
+                ElMessage.info('电台' + item.radioCode + ' 在报文中提到了本站')
+        }
         if (mode.value === 'history') await loadHistory(1)
     } catch (e) {
         ElMessage.warning(toErrorMessage(e, '读取通讯记录失败'))
@@ -810,6 +753,7 @@ async function onRecordSaved({ id }) {
 }
 
 onBeforeUnmount(() => {
+    socket.off('transfer', transferProgress)
     socket.off('open', joinAttachments)
     socket.off('attachmentJoined', onAttachmentJoined)
     socket.off('attachmentSaved', onRecordSaved)
@@ -817,8 +761,6 @@ onBeforeUnmount(() => {
     releaseAttachment(mediaMessage.value)
     socket.off('voiceSaved', onRecordSaved)
     scrollEl.value?.removeEventListener?.('scroll', handleScroll)
-    if (window.__radioCommHandler) { socket.off('radioComm', window.__radioCommHandler); window.__radioCommHandler = null }
-    if (window.__radioCallHandler) { socket.off('radioCall', window.__radioCallHandler); window.__radioCallHandler = null }
     window.removeEventListener('keydown', handleWindowKeydown)
     clearTimeout(historyTimer)
 })
@@ -841,16 +783,7 @@ async function handleSend(payload) {
         ElMessage.error(toErrorMessage(error, '消息发送失败'))
         return
     }
-    if (!message) return
-    // 同步下发电台硬件桥接：POST /radio/data → C++ 桥接 9100 → FPGA
-    try {
-        await sendRadioData({ text: message.content })
-    } catch (error) {
-        console.warn('[radio] 电台数据下发失败', error)
-        ElMessage.warning(`消息已记录，${toErrorMessage(error, '电台数据下发失败')}`)
-    }
-    const targets = message.mentions.filter(name => name !== MENTION_ALL).map(name => Number(name.slice(3)))
-    if (!voice.value?.sendText(message.content, targets)) ElMessage.warning('消息已记录，传输服务未连接')
+    if (message) ElMessage.success('报文本端发送完成')
 }
 
 const MEDIA_TIPS = {
@@ -864,32 +797,31 @@ async function handleMedia(payload) {
     if (!payload?.type) return
     try {
         if (payload.file) {
-            const progress = ElMessage.info({ message: '正在发送 ' + payload.file.name, duration: 0 })
-            try {
-                const item = await uploadAttachment(payload.type, payload.file, payload.duration)
-                appendMessage(mapMessage(item, radios.value))
-                ElMessage.success('附件已通过 C++ 回传并保存')
-            } finally {
-                progress.close()
-            }
+            const item = await uploadAttachment(payload.type, payload.file, payload.duration)
+            appendMessage(mapMessage(item, radios.value))
+            ElMessage.success('附件本端发送完成')
             return
         }
         await sendMedia(payload)
         ElMessage.success(MEDIA_TIPS[payload.type] || '已发送')
     } catch (error) {
-        ElMessage.error(toErrorMessage(error, '发送失败'))
+        if (error.message === '已取消发送') ElMessage.info(error.message)
+        else ElMessage.error(toErrorMessage(error, '发送失败'))
+    } finally {
+        if (transfer.value?.direction === 'send') transfer.value = null
     }
 }
 
 async function handleTool(name) {
     if (name !== 'location') return
     try {
+        if (!navigator.geolocation) throw new Error('当前位置不可用，请检查定位权限')
+        const { coords } = await new Promise((resolve, reject) =>
+            navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 10000 }))
         await sendMedia({
-            type: 'location',
-            area: '东海 5 号海域',
-            lat: '30.6°N',
-            lng: '122.1°E',
-            accuracy: '±15 m',
+            type: 'location', area: '本站位置',
+            lat: coords.latitude.toFixed(6), lng: coords.longitude.toFixed(6),
+            accuracy: '±' + Math.round(coords.accuracy) + ' m',
         })
         ElMessage.success('位置已上报')
     } catch (error) {

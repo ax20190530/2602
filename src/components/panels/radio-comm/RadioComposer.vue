@@ -1,5 +1,14 @@
 <template>
     <div class="chat-composer">
+        <div v-if="transfer" class="transfer-state" role="status">
+            <span>{{ transfer.direction === 'receive' ? '正在接收' : transfer.status === 'upload' ? '正在上传到本站' : '正在发送' }} · {{ transfer.name }}</span>
+            <progress :value="transfer.bytes" :max="transfer.total"></progress>
+            <strong>{{ Math.floor(transfer.bytes * 100 / transfer.total) }}%</strong>
+            <el-button v-if="transfer.direction === 'send'" size="small" :disabled="cancelling" @click="cancelFile">
+                {{ cancelling ? '正在取消' : '取消发送' }}
+            </el-button>
+        </div>
+        <div v-else-if="!confirmed" role="status" class="station-state">{{ station.reason || '等待本站收发程序确认' }}</div>
         <!-- @ 呼叫候选（位于输入框上方） -->
         <transition name="pop-fade">
             <div v-if="mention.visible" class="mention-panel" @mousedown.prevent>
@@ -45,15 +54,15 @@
         <!-- 通信方式：左侧两个大选项，右侧为所选模式对应的内容 -->
         <div class="composer-shell">
             <div class="mode-rail" role="tablist" aria-label="通信方式">
-                <button type="button" role="tab" class="mode-tab" :class="{ 'is-active': isDataMode }"
+                <button type="button" role="tab" class="mode-tab" :disabled="!!transfer || switching || ptt.active || voiceReceiving" :class="{ 'is-active': isDataMode }"
                     :aria-selected="isDataMode" title="数据模式：报文、图片、视频、文件与位置上报"
                     @click="setMode('data')">
                     <el-icon><Document /></el-icon>
                     <span>数据</span>
                     <small>报文 / 媒体</small>
                 </button>
-                <button type="button" role="tab" class="mode-tab" :class="{ 'is-active': isVoiceMode }"
-                    :aria-selected="isVoiceMode" title="话音模式：按住讲话、上传话音与实时对讲"
+                <button type="button" role="tab" class="mode-tab" :disabled="!!transfer || switching || ptt.active || voiceReceiving" :class="{ 'is-active': isVoiceMode }"
+                    :aria-selected="isVoiceMode" title="话音模式：按住讲话与实时播放"
                     @click="setMode('voice')">
                     <el-icon><Microphone /></el-icon>
                     <span>话音</span>
@@ -87,6 +96,10 @@
                                     <el-icon><VideoCamera /></el-icon>
                                 </button>
 
+                                <button type="button" class="dock-icon" title="上传话音文件" aria-label="上传话音文件"
+                                    @click="voiceInput?.click()">
+                                    <el-icon><Microphone /></el-icon>
+                                </button>
                                 <button type="button" class="dock-icon" title="上传文件" aria-label="文件"
                                     @click="fileInput?.click()">
                                     <el-icon><Document /></el-icon>
@@ -101,7 +114,7 @@
                     </div>
 
                     <div class="panel-foot">
-                        <span class="panel-hint">报文 / 图片 / 视频 / 文件 · @ 呼叫台站 · Enter 发送</span>
+                        <span class="panel-hint">报文 / 图片 / 视频 / 话音文件 / 文件</span>
                         <button type="button" class="location-btn" title="一键上报当前位置"
                             @click="handleTool('location')">
                             <el-icon><Location /></el-icon>
@@ -135,7 +148,7 @@
                     </div>
 
                     <div class="voice-body">
-                        <button type="button" class="ptt-btn" :class="{ 'is-talking': ptt.active }"
+                        <button type="button" class="ptt-btn" :disabled="!confirmed || !!transfer || voiceReceiving" :class="{ 'is-talking': ptt.active }"
                             :aria-label="ptt.active ? '松开结束发话' : '按住发话，松开结束'"
                             title="按住发话，松开结束（任意位置按住空格键同样可发话）"
                             @pointerdown.prevent="startTalk" @pointerup="stopTalk"
@@ -159,18 +172,12 @@
                         </button>
 
                         <div class="voice-side">
-                            <button type="button" class="voice-upload-btn" title="上传本地 PCM 话音文件发送话音"
-                                @click="openVoiceFile">
-                                <el-icon><Upload /></el-icon>
-                                <span>上传话音</span>
-                            </button>
-
-                            <div class="live-mode" :class="{ 'is-on': liveMode }"
-                                title="开启后实时接收其他电台的话音通话">
-                                <el-switch v-model="liveMode" :disabled="!liveMode && ptt.active" size="small" />
-                                <span @click="toggleLiveMode">实时</span>
+                            <button type="button" class="live-mode" :class="{ 'is-on': liveMode }"
+                                :disabled="voiceReceiving || ptt.active" :aria-pressed="liveMode"
+                                title="开启后自动播放，关闭后仍然接收并保存话音" @click="toggleLiveMode">
                                 <i aria-hidden="true"></i>
-                            </div>
+                                <span>实时播放</span>
+                            </button>
 
                             <p class="voice-stat">发话 {{ voiceStats.count }} 次 · 累计 {{ clockText(voiceStats.seconds) }}</p>
                         </div>
@@ -206,15 +213,15 @@
         </div>
 
 
-        <input ref="voiceInput" type="file" accept="audio/*,.pcm" class="file-input" @change="onVoiceChange" />
+        <input ref="voiceInput" type="file" accept="audio/*,.pcm" class="file-input" @change="onAttachment($event, 'audio')" />
         <input ref="imageInput" type="file" accept="image/*" class="file-input" @change="onAttachment($event, 'image')" />
         <input ref="videoInput" type="file" accept="video/*" class="file-input" @change="onAttachment($event, 'video')" />
         <input ref="fileInput" type="file" class="file-input" @change="onAttachment($event, 'file')" />
 
         <!-- 实时对讲：收到其他电台呼叫时全屏阻断，等待对方挂断 -->
         <Teleport to="body">
-            <Transition name="intercom-fade">
-                <div v-if="listening" class="intercom-overlay" role="dialog" aria-modal="true" aria-label="正在收听公共对讲组">
+            <dialog ref="listenDialog" class="intercom-overlay" aria-label="正在收听公共对讲组"
+                @cancel.prevent @contextmenu.prevent>
                     <div class="intercom-card">
                         <p class="intercom-kicker"><span class="intercom-live"><i></i>公共对讲组 · 实时话音</span></p>
                         <h2>正在收听</h2>
@@ -223,35 +230,8 @@
                         </div>
                         <p class="intercom-timer">{{ clockText(listenSeconds) }}</p>
                         <p class="intercom-hint">对方正在讲话，结束后可发话</p>
-                        <button class="leave-live" @click="liveMode = false">关闭实时话音</button>
                     </div>
-                </div>
-            </Transition>
-            <Transition name="intercom-fade">
-                <div v-if="incoming.active" class="intercom-overlay" role="alertdialog" aria-modal="true"
-                    :aria-label="`${incoming.name} 正在对本台发起对讲`">
-                    <div class="intercom-card">
-                        <p class="intercom-kicker">
-                            <span class="intercom-live"><i></i>实时话音 · 接收中</span>
-                        </p>
-                        <div class="intercom-ident">
-                            <span class="intercom-code">{{ incoming.code }}</span>
-                            <span class="intercom-name">
-                                <strong>{{ incoming.name }}</strong>
-                                <small>正在对本台发起对讲</small>
-                            </span>
-                        </div>
-
-                        <div class="intercom-wave" aria-hidden="true">
-                            <i v-for="bar in 24" :key="bar"
-                                :style="{ animationDelay: `${(bar % 6) * 0.11}s` }"></i>
-                        </div>
-
-                        <p class="intercom-timer">{{ clockText(incoming.seconds) }}</p>
-                        <p class="intercom-hint">通话结束前请保持守听，暂不可操作其他功能</p>
-                    </div>
-                </div>
-            </Transition>
+            </dialog>
         </Teleport>
     </div>
 </template>
@@ -267,12 +247,11 @@ import { useCallStatus } from '@/composables/useCallStatus.js'
 import { useComposerBridge } from '@/composables/useComposerBridge.js'
 import { useVolume } from '@/composables/useVolume.js'
 import { useConfigStore } from '@/store/config.js'
-import { toErrorMessage } from '@/api/http'
-import { sendRadioVoiceFile } from '@/api/radioComm'
-import { playSimulatedSpeechStream, renderSimulatedSpeech } from '@/utils/simulatedVoice.js'
+import { request, toErrorMessage } from '@/api/http'
 import { createIntercom } from './voice-stream'
 
 const props = defineProps({
+    transfer: Object,
     radios: { type: Array, default: () => [] },
 })
 const emit = defineEmits(['send', 'media', 'action', 'incoming-call', 'incoming-call-complete'])
@@ -316,7 +295,7 @@ const EMOJIS = [
     { char: '⏱', label: '时效' },
 ]
 
-const canSend = computed(() => draft.value.trim().length > 0)
+const canSend = computed(() => confirmed.value && !props.transfer && draft.value.trim().length > 0)
 
 const mentionItems = computed(() => {
     const query = mention.query.trim().toLowerCase()
@@ -437,6 +416,7 @@ function toggleEmoji() {
 }
 
 function handleTool(name) {
+    if (!confirmed.value || props.transfer) return ElMessage.warning("请等待设备就绪")
     if (name === 'location') emit('action', 'location')
 }
 
@@ -531,17 +511,17 @@ let squelchTimer = null
 const voiceStats = reactive({ count: 0, seconds: 0 })
 
 const rssiBars = computed(() => {
-    if (incoming.active) return 5
+    if (voiceReceiving.value) return 5
     if (ptt.active) return 3
     return liveMode.value ? 4 : 3
 })
 
 const voiceState = computed(() => {
-    if (incoming.active || voiceReceiving.value) return { class: 'is-rx', label: '收话中' }
+    if (voiceReceiving.value) return { class: 'is-rx', label: '收话中' }
     if (ptt.active) return { class: 'is-tx', label: '发话中' }
-    if (liveMode.value && intercom.pending.value) return { class: 'is-listen', label: '申请发话' }
-    if (liveMode.value && !intercom.joined.value) return { class: 'is-idle', label: '连接中' }
-    if (liveMode.value && !intercom.bridgeOnline.value) return { class: 'is-idle', label: '桥接离线' }
+    if (intercom.pending.value) return { class: 'is-listen', label: '申请发话' }
+    if (!intercom.joined.value) return { class: 'is-idle', label: '连接中' }
+    if (!intercom.bridgeOnline.value) return { class: 'is-idle', label: '桥接离线' }
     if (squelchTail.value) return { class: 'is-tail', label: '静噪回位' }
     if (liveMode.value) return { class: 'is-listen', label: '守听中' }
     return { class: 'is-idle', label: '待机 · 静噪开启' }
@@ -557,13 +537,6 @@ function flashSquelch() {
 
 let pttTimer = null
 let pttStartedAt = 0
-let pttToken = 0
-let pttStream = null
-let pttRecorder = null
-let pttChunks = []
-let pttStartPromise = null // startTalk 里 getUserMedia → MediaRecorder.start 的异步链路，供 stopTalk 等待
-
-// 麦克风诊断面板 —— 按住/松开时实时反映设备状态
 const micDiag = reactive({
     devices: [],
     streamReady: false,
@@ -655,291 +628,17 @@ async function runMicDiagnostics() {
     }
 }
 
-async function startTalk(event) {
-    if (ptt.active || incoming.active || listening.value) return
-    if (event?.button > 0) return
+function startTalk(event) {
+    if (!confirmed.value || props.transfer || ptt.active || voiceReceiving.value || listening.value || event?.button > 0) return
     if (event?.type === 'pointerdown') event.currentTarget.setPointerCapture?.(event.pointerId)
-    if (liveMode.value) return intercom.press()
-    ptt.active = true
-    setTransmitting(true)
-    playBeep(880, 0.07)
-    ptt.seconds = 0
-    pttStartedAt = performance.now()
-    const token = ++pttToken
-
-    clearInterval(pttTimer)
-    pttTimer = setInterval(() => {
-        ptt.seconds = Math.floor((performance.now() - pttStartedAt) / 1000)
-        // 达到单次发话上限自动结束，避免长按占满信道
-        if (ptt.seconds >= PTT_LIMIT) {
-            ElMessage.warning(`单次发话已达 ${PTT_LIMIT} 秒上限，已自动结束`)
-            stopTalk()
-        }
-    }, 200)
-
-    // 有麦克风时同步录音，失败则保持纯模拟通联
-    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
-        micState.value = 'denied'
-        const insecure = window.isSecureContext === false
-        ElMessage.warning(insecure
-            ? '当前页面不是 HTTPS/localhost，浏览器禁止访问麦克风，无法发送实时话音；请用 localhost 或 HTTPS 打开'
-            : '当前浏览器不支持麦克风录音，将跳过音频（仅发送通联记录）')
-        pttStartPromise = Promise.resolve()
-        return
-    }
-    pttStartPromise = (async () => {
-        try {
-            const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-            if (token !== pttToken || !ptt.active) {
-                stream.getTracks().forEach(track => track.stop())
-                return false
-            }
-            pttStream = stream
-            pttChunks = []
-            micDiag.streamReady = true
-            micDiag.tracksActive = stream.getAudioTracks().filter(t => t.readyState === 'live').length
-            const candidates = [
-                'audio/webm;codecs=opus',
-                'audio/webm',
-                'audio/mp4',
-                '',
-            ].filter(mime => !mime || MediaRecorder.isTypeSupported(mime))
-            const mimeType = candidates[0]
-            pttRecorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream)
-            pttRecorder.ondataavailable = (e) => {
-                if (e.data.size) pttChunks.push(e.data)
-                micDiag.chunksBytes = pttChunks.reduce((s, c) => s + c.size, 0)
-                micDiag.chunksCount = pttChunks.length
-            }
-            pttRecorder.onstart = () => { micDiag.recorderState = 'recording' }
-            pttRecorder.onstop = () => { micDiag.recorderState = 'stopped' }
-            pttRecorder.start(250) // 每 250ms 吐一块，保证松开时数据也有
-            micDiag.recorderState = 'starting…'
-            micState.value = 'ready'
-
-            // 按住时实时音量检测（Web Audio analyser），显示录音条是否在跳
-            try {
-                const audioCtxLocal = new (window.AudioContext || window.webkitAudioContext)()
-                const source = audioCtxLocal.createMediaStreamSource(stream)
-                const analyser = audioCtxLocal.createAnalyser()
-                analyser.fftSize = 256
-                source.connect(analyser)
-                const data = new Uint8Array(analyser.frequencyBinCount)
-                micLevelTimer = setInterval(() => {
-                    if (!ptt.active) {
-                        clearInterval(micLevelTimer); micLevelTimer = null
-                        audioCtxLocal.close().catch(() => {})
-                        return
-                    }
-                    analyser.getByteFrequencyData(data)
-                    let sum = 0
-                    for (let i = 0; i < data.length; i += 1) sum += data[i]
-                    micDiag.autoGain = Math.round(sum / data.length)
-                }, 80)
-            } catch (_) { /* Web Audio 不可用，autoGain 保持 null */ }
-
-            return true
-        } catch (error) {
-            micState.value = 'denied'
-            pttStream = null
-            pttRecorder = null
-            micDiag.streamReady = false
-            micDiag.lastError = `${error?.name || ''}: ${error?.message || '未知错误'}`
-            const hint = error?.name === 'NotAllowedError' || error?.name === 'PermissionDeniedError'
-                ? '麦克风权限被拒，请在系统/浏览器设置中允许本应用访问麦克风'
-                : `麦克风启动失败：${error?.message || error?.name || '未知错误'}`
-            ElMessage.warning(hint)
-            return false
-        }
-    })()
-    await pttStartPromise
+    intercom.press()
 }
+function stopTalk() { intercom.release() }
+function cancelTalk() { intercom.release(true) }
 
-async function stopTalk() {
-    if (liveMode.value) return intercom.release()
-    if (!ptt.active) return
-    ptt.active = false
-    setTransmitting(false)
-    pttToken += 1
-    clearInterval(pttTimer)
-    pttTimer = null
-
-    const seconds = Math.max(1, Math.round((performance.now() - pttStartedAt) / 1000))
-    voiceStats.count += 1
-    voiceStats.seconds += seconds
-    flashSquelch()
-    playBeep(620, 0.05)
-    playSquelch()
-
-    // 关键修复：等待 startTalk 里的 getUserMedia → MediaRecorder.start 链路跑完
-    // 防止"用户一松 PTT，stopTalk 先于 recorder.start 执行"导致 pttChunks 永远为空
-    if (pttStartPromise) {
-        await pttStartPromise
-        pttStartPromise = null
-    }
-
-    const stream = pttStream
-    const recorder = pttRecorder
-    const chunks = pttChunks
-    pttStream = null
-    pttRecorder = null
-    pttChunks = []
-
-    const finish = (src, size = '', mime = '') => {
-        stream?.getTracks().forEach(track => track.stop())
-        emit('media', {
-            type: 'audio',
-            src: src || '',
-            duration: formatDuration(seconds),
-            size: size || `≈${Math.round(seconds * 32)} KB`,
-            sampleRate: '16 kHz',
-            content: 'PCM 话音 · 现场通联',
-            mime,
-        })
-        if (src && size) {
-            ElMessage.success(`PCM 话音已发送 · ${size} · ${formatDuration(seconds)}`)
-        } else {
-            ElMessage.info(`通联已记录 · 未捕获音频（时长 ${formatDuration(seconds)}）`)
-        }
-    }
-
-    if (recorder && recorder.state !== 'inactive') {
-        recorder.onstop = () => {
-            const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' })
-            finish(
-                blob.size ? URL.createObjectURL(blob) : '',
-                blob.size ? formatSize(blob.size) : '',
-                recorder.mimeType || 'audio/webm',
-            )
-        }
-        try {
-            recorder.stop()
-        } catch (error) {
-            finish('')
-        }
-        return
-    }
-    finish('')
-}
-
-// 意外中断（指针取消 / 失焦）时不投递消息，仅回收资源
-async function cancelTalk() {
-    intercom.release(true)
-    setTransmitting(false)
-    // 等 getUserMedia 链路跑完，避免 recorder 还没创建就被清空
-    if (pttStartPromise) {
-        await pttStartPromise
-        pttStartPromise = null
-    }
-    if (!ptt.active && !pttStream && !pttRecorder) return
-    ptt.active = false
-    pttToken += 1
-    clearInterval(pttTimer)
-    pttTimer = null
-    if (pttRecorder && pttRecorder.state !== 'inactive') {
-        pttRecorder.onstop = null
-        try {
-            pttRecorder.stop()
-        } catch (error) {
-            /* 忽略停止异常 */
-        }
-    }
-    pttStream?.getTracks().forEach(track => track.stop())
-    pttRecorder = null
-    pttStream = null
-    pttChunks = []
-}
-
-// ================= 上传 PCM 话音文件（模拟发送话音） =================
-function openVoiceFile() {
-    voiceInput.value?.click()
-}
-
-// 裸 PCM（16 kHz / 16 bit / 单声道）补充 WAV 头，便于页面回放
-function pcmToWavBlob(buffer, sampleRate = 16000) {
-    const data = new Uint8Array(buffer)
-    const header = new ArrayBuffer(44)
-    const view = new DataView(header)
-    const writeTag = (offset, tag) => {
-        for (let i = 0; i < tag.length; i += 1) view.setUint8(offset + i, tag.charCodeAt(i))
-    }
-    writeTag(0, 'RIFF')
-    view.setUint32(4, 36 + data.length, true)
-    writeTag(8, 'WAVE')
-    writeTag(12, 'fmt ')
-    view.setUint32(16, 16, true)
-    view.setUint16(20, 1, true)
-    view.setUint16(22, 1, true)
-    view.setUint32(24, sampleRate, true)
-    view.setUint32(28, sampleRate * 2, true)
-    view.setUint16(32, 2, true)
-    view.setUint16(34, 16, true)
-    writeTag(36, 'data')
-    view.setUint32(40, data.length, true)
-    return new Blob([header, buffer], { type: 'audio/wav' })
-}
-
-// ArrayBuffer → Base64（分块转二进制字符串，避免大文件参数过多导致栈溢出）
-function arrayBufferToBase64(buffer) {
-    const bytes = new Uint8Array(buffer)
-    const chunkSize = 0x2000
-    let binary = ''
-    for (let i = 0; i < bytes.length; i += chunkSize) {
-        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize))
-    }
-    return btoa(binary)
-}
-
-// 上传的话音文件同步给后台 → C++ 桥接：打印前 100 字节并保存原始 .wav 文件
-async function syncVoiceFileToBridge(file, buffer) {
-    try {
-        const bytes = buffer || await file.arrayBuffer()
-        await sendRadioVoiceFile({
-            fileName: file.name,
-            payload: arrayBufferToBase64(bytes),
-        })
-    } catch (error) {
-        console.warn('[voice] 话音文件下发桥接失败', error)
-        ElMessage.warning(`话音已发送，${toErrorMessage(error, '话音文件下发桥接失败')}`)
-    }
-}
-
-async function onVoiceChange(event) {
-    const file = event.target.files?.[0]
-    event.target.value = ''
-    if (!file) return
-
-    const isPcm = /\.pcm$/i.test(file.name)
-    let src = ''
-    let duration = 0
-    let fileBuffer = null
-    if (isPcm) {
-        fileBuffer = await file.arrayBuffer()
-        duration = fileBuffer.byteLength / 32000
-        src = URL.createObjectURL(pcmToWavBlob(fileBuffer))
-    } else {
-        src = URL.createObjectURL(file)
-        const info = await withTimeout(loadMediaDuration(src), null)
-        duration = info?.duration || 0
-    }
-
-    // 不阻塞本地记录与提示：后台异步下发给 C++ 桥接
-    syncVoiceFileToBridge(file, fileBuffer)
-
-    emit('media', {
-        type: 'audio',
-        src,
-        duration: formatDuration(duration),
-        size: formatSize(file.size),
-        sampleRate: '16 kHz',
-        content: `PCM 话音 · ${file.name}`,
-    })
-}
-
-// ================= 实时模式：接收其他电台对讲 =================
 const liveMode = ref(false)
 const voiceReceiving = ref(false)
-const incoming = reactive({ active: false, name: '', code: '', seconds: 0 })
+
 
 // ================= 通信方式：数据 / 话音 二选一（与“系统管理 - 报文类型”双向联动） =================
 const configStore = useConfigStore()
@@ -953,133 +652,67 @@ watch(() => configStore.configData.messageType, (type) => {
     if (mode.value !== next) mode.value = next
 })
 
-let modeSyncTimer = null
+const station = ref({})
+const switching = ref(false)
+const cancelling = ref(false)
+const listenDialog = ref(null)
+let statusPoll
+let statusEpoch = 0
+const confirmed = computed(() => !switching.value && station.value.ready &&
+    station.value.mode === mode.value && station.value.networkId === configStore.configData.networkId)
 
-function setMode(next) {
-    if (mode.value === next) return
-    mode.value = next
-    // 切到数据模式时结束正在进行的讲话，并收起话音相关浮层
-    if (next === 'data') cancelTalk()
-
-    // 输入区切换后同步回系统管理，并落库（工作配置未加载时不写入，避免覆盖后端参数）
-    configStore.updateConfig({ messageType: next === 'voice' ? '话音' : '数据' })
-    if (!configStore.workConfig) return
-    clearTimeout(modeSyncTimer)
-    modeSyncTimer = setTimeout(async () => {
-        try {
-            await configStore.saveWorkConfig()
-        } catch (error) {
-            ElMessage.error(toErrorMessage(error, '报文类型同步失败'))
-        }
-    }, 400)
-}
-
-onBeforeUnmount(() => clearTimeout(modeSyncTimer))
-
-function toggleLiveMode() {
-    if (isDataMode.value || (!liveMode.value && ptt.active)) return
-    liveMode.value = !liveMode.value
-}
-
-let incomingTimer = null
-let incomingEnd = null
-let incomingToken = 0
-let incomingSimStream = null // 接听期间的话音音频流
-
-/**
- * 后端通过 radioCall 事件触发电台来电，前端不再自行模拟或排期。
- * 实时模式开启时全屏接听；未开启时仅记入通讯记录。通话时长由后端 durationSeconds 决定。
- */
-async function receiveIncomingCall(payload = {}) {
-    if (incoming.active || voiceReceiving.value || ptt.active || intercom.pending.value) return
-    const code = String(payload.code || '').trim()
-    if (!code) return
-    const caller = props.radios.find(radio => String(radio.code) === code)
-    const name = payload.name || caller?.name || code
-    const seconds = Math.max(1, Math.min(120, Number(payload.durationSeconds) || 8))
-
-    if (!liveMode.value) {
-        const duration = formatDuration(seconds)
-        let src = '', size = '', mime = ''
-        try {
-            const blob = await renderSimulatedSpeech(seconds)
-            src = URL.createObjectURL(blob)
-            size = formatSize(blob.size)
-            mime = 'audio/wav'
-        } catch (_) { /* 渲染失败就 src 留空 */ }
-        emit('incoming-call', { code, name, duration, src, size, mime })
-        ElMessage.info(`${name} 发来一条话音通话，已记入通讯记录`)
-        return
-    }
-
-    cancelTalk()
-    const token = ++incomingToken
-    incoming.active = true
-    incoming.name = name
-    incoming.code = code
-    incoming.seconds = 0
-
-    // 接听期间的发声音频
-    const ctx = ensureAudio()
-    if (ctx) incomingSimStream = playSimulatedSpeechStream(ctx, { volume: volume.value })
-
-    const started = performance.now()
-    clearInterval(incomingTimer)
-    incomingTimer = setInterval(() => {
-        incoming.seconds = Math.floor((performance.now() - started) / 1000)
-    }, 200)
-
-    clearTimeout(incomingEnd)
-    incomingEnd = setTimeout(() => {
-        if (token === incomingToken) endIncoming(seconds)
-    }, seconds * 1000)
-}
-
-async function endIncoming(plannedSeconds) {
-    if (!incoming.active) return
-    incomingToken += 1
-    clearInterval(incomingTimer)
-    clearTimeout(incomingEnd)
-    incomingTimer = null
-    incomingEnd = null
-
-    const secs = Math.max(1, Math.round(plannedSeconds || incoming.seconds || 6))
-    const nameSnapshot = incoming.name
-    const codeSnapshot = incoming.code
-
-    // 停止流式发声
-    if (incomingSimStream) {
-        incomingSimStream.stop()
-        incomingSimStream = null
-    }
-
-    incoming.active = false
-    incoming.seconds = 0
-
-    // 把同样时长的话音渲染成 WAV，同步给通讯列表（列表里点播放也能听到）
+async function refreshStation() {
+    const version = ++statusEpoch
     try {
-        const blob = await renderSimulatedSpeech(secs)
-        const url = URL.createObjectURL(blob)
-        emit('incoming-call-complete', {
-            code: codeSnapshot,
-            name: nameSnapshot,
-            duration: secs,
-            src: url,
-            size: formatSize(blob.size),
-            mime: 'audio/wav',
-        })
-    } catch (_) { /* 渲染失败就不进列表 */ }
+        const current = await request({ url: '/radio/station' })
+        if (version !== statusEpoch) return
+        station.value = current
+        if (current.mode && !switching.value &&
+            (current.mode !== mode.value || current.networkId !== configStore.configData.networkId)) {
+            await configStore.loadWorkConfig()
+        }
+    } catch (e) {
+        if (version === statusEpoch) station.value = { reason: toErrorMessage(e) }
+    }
 }
 
-watch(volume, (v) => {
-    intercom.setVolume(v)
-    if (incomingSimStream) incomingSimStream.updateVolume(v)
-})
+async function setMode(next) {
+    if (switching.value || props.transfer || ptt.active || voiceReceiving.value) return
+    if (mode.value === next && confirmed.value) return
+    switching.value = true
+    station.value = {}
+    statusEpoch++
+    try {
+        if (!configStore.workConfig) await configStore.loadWorkConfig()
+        await configStore.saveWorkConfig({ messageType: next === 'voice' ? '话音' : '数据' })
+    } catch (error) {
+        ElMessage.error(toErrorMessage(error, '切换失败'))
+    } finally {
+        switching.value = false
+        refreshStation()
+    }
+}
+
+async function cancelFile() {
+    cancelling.value = true
+    try {
+        await request({ method: 'post', url: '/messages/attachments/' + props.transfer.id + '/cancel' })
+    } catch (e) {
+        cancelling.value = false
+        ElMessage.warning(toErrorMessage(e))
+    }
+}
+watch(() => props.transfer?.id, () => { cancelling.value = false })
+function toggleLiveMode() {
+    if (!voiceReceiving.value && !ptt.active) liveMode.value = !liveMode.value
+}
+watch(volume, v => intercom.setVolume(v))
 
 const listening = ref(false)
 const listenSeconds = ref(0)
 let listenTimer
 const intercom = createIntercom({
+    playback: liveMode,
     volume,
     warn(message, disable) {
         ElMessage.warning(message)
@@ -1089,13 +722,14 @@ const intercom = createIntercom({
         clearInterval(listenTimer)
         listening.value = Boolean(active && group)
         if (listening.value) {
-            if (incoming.active) endIncoming()
+            if (!listenDialog.value.open) listenDialog.value.showModal()
             const started = performance.now()
             listenSeconds.value = 0
             listenTimer = setInterval(() => {
                 listenSeconds.value = Math.floor((performance.now() - started) / 1000)
             }, 250)
         }
+        if (!listening.value) listenDialog.value?.close()
         voiceReceiving.value = active
         setReceiving(active)
     },
@@ -1121,27 +755,19 @@ const intercom = createIntercom({
     },
 })
 
-watch(isVoiceMode, active => { if (!active) liveMode.value = false })
-watch(liveMode, (on) => {
+watch(isVoiceMode, active => {
+    if (active) intercom.enable()
+    else intercom.disable()
+}, { immediate: true })
+watch(liveMode, on => {
     setLiveMode(on)
-    if (on) intercom.enable()
-    else {
-        intercom.disable()
-        endIncoming()
-    }
-})
+    if (on) intercom.resume()
+}, { flush: 'sync' })
 
-// 来电期间同步顶栏“接听中”状态
-watch(() => incoming.active, (active) => {
-    setReceiving(active || voiceReceiving.value)
-})
-
-// 对讲期间拦截键盘操作，保证必须等待对方挂断
 function blockKeydown(event) {
-    if (!incoming.active && !listening.value) return
-    if (listening.value && event.target?.closest?.('.leave-live')) return
+    if (!listening.value) return
     event.preventDefault()
-    event.stopPropagation()
+    event.stopImmediatePropagation()
 }
 
 // 全局空格按住讲话：输入框等可编辑区域内的空格保持原义
@@ -1153,7 +779,7 @@ function isTypingTarget(target) {
 
 function handleSpaceDown(event) {
     if (event.code !== 'Space') return
-    if (!isVoiceMode.value || incoming.active || event.repeat) return
+    if (!isVoiceMode.value || voiceReceiving.value || event.repeat) return
     if (isTypingTarget(event.target)) return
     event.preventDefault()
     startTalk()
@@ -1167,6 +793,8 @@ function handleSpaceUp(event) {
 }
 
 onMounted(() => {
+    refreshStation()
+    statusPoll = setInterval(refreshStation, 2000)
     window.addEventListener('blur', cancelTalk)
     window.addEventListener('keydown', blockKeydown, true)
     window.addEventListener('keydown', handleSpaceDown)
@@ -1179,8 +807,9 @@ onBeforeUnmount(() => {
     voiceReceiving.value = false
     setReceiving(false)
     setLiveMode(false)
-    clearInterval(incomingTimer)
-    clearTimeout(incomingEnd)
+    clearInterval(listenTimer)
+    clearInterval(statusPoll)
+    statusEpoch++
     window.removeEventListener('blur', cancelTalk)
     window.removeEventListener('keydown', blockKeydown, true)
     window.removeEventListener('keydown', handleSpaceDown)
@@ -1190,6 +819,7 @@ onBeforeUnmount(() => {
 })
 
 function submit() {
+    if (!canSend.value) return
     const content = draft.value.trim()
     if (!content) return
     emit('send', { content, quote: quote.value })
@@ -1252,16 +882,18 @@ async function onAttachment(event, type) {
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
-    const limit = { image: 20, video: 500, file: 200 }[type]
+    if (!confirmed.value || props.transfer) return ElMessage.warning("请等待设备就绪")
+    const limit = { image: 20, video: 500, audio: 200, file: 200 }[type]
     if (!file.size || file.size > limit * 1024 * 1024) {
         ElMessage.warning('附件不能为空且不能超过 ' + limit + ' MB')
         return
     }
     let duration = ''
-    if (type === 'video') {
+    if (type === 'audio' && /\.pcm$/i.test(file.name)) duration = formatDuration(file.size / 32000)
+    else if (type === 'video' || type === 'audio') {
         const url = URL.createObjectURL(file)
         try {
-            const info = await withTimeout(loadMediaDuration(url, 'video'), null)
+            const info = await withTimeout(loadMediaDuration(url, type), null)
             if (info?.duration) duration = formatDuration(info.duration)
         } finally {
             URL.revokeObjectURL(url)
@@ -1272,7 +904,6 @@ async function onAttachment(event, type) {
 
 defineExpose({
     focus: focusInput,
-    receiveIncomingCall,
     insertMention: (name) => {
         const separator = draft.value && !/\s$/.test(draft.value) ? ' ' : ''
         draft.value = `${draft.value}${separator}@${name} `
@@ -2005,11 +1636,6 @@ defineExpose({
     line-height: 1;
 }
 
-.voice-side .live-mode :deep(.el-switch) {
-    height: 16px;
-    flex: none;
-}
-
 .voice-stat {
     margin: 0;
     color: var(--text-muted);
@@ -2218,12 +1844,25 @@ defineExpose({
     color: var(--text-sub);
     font-size: 12px;
     line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
     user-select: none;
     transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
 }
 
-.live-mode > span {
-    cursor: pointer;
+.live-mode:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--brand-color) 55%, var(--border-color));
+    color: var(--text-main);
+}
+
+.live-mode:focus-visible {
+    outline: 2px solid var(--brand-color);
+    outline-offset: 2px;
+}
+
+.live-mode:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
 }
 
 .live-mode i {
@@ -2399,15 +2038,12 @@ defineExpose({
     place-items: center;
 }
 
-.leave-live {
-    margin-top: 16px;
-    padding: 8px 20px;
-    border-radius: 5px;
-    border: 1px solid currentColor;
-    background: transparent;
-    color: var(--brand-color);
-    cursor: pointer;
-}
+dialog.intercom-overlay:not([open]) { display: none; }
+dialog.intercom-overlay { box-sizing: border-box; border: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; color: inherit; }
+.transfer-state, .station-state { display: flex; align-items: center; gap: 12px; padding: 7px 12px; font-size: 13px; background: var(--bg-color, #edf5fa); }
+.transfer-state span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.transfer-state progress { width: 35%; accent-color: var(--brand-color); }
+.station-state { color: var(--warning-color, #ba6200); }
 .intercom-card {
     width: min(420px, 100%);
     padding: 24px 28px 20px;

@@ -26,7 +26,6 @@ import java.util.concurrent.ThreadLocalRandom;
  * <p>原前端 mock 定时器已迁移到后端：按随机间隔由在线电台生成一条报文，
  * 落库后通过 WebSocket 广播给所有前端，保证列表中展示的数据全部来自数据库。</p>
  */
-@Component
 @Profile("dev")
 @ConditionalOnProperty(name = "app.demo.push-enabled", havingValue = "true", matchIfMissing = true)
 public class DemoMessageScheduler {

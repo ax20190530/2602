@@ -41,7 +41,7 @@ public class DemoController {
     @SecurityRequirements
     @PostMapping("/incoming-call")
     public R<Map<String, Object>> incomingCall(@Valid @RequestBody(required = false) IncomingCallRequest request) {
-        return R.ok(demoService.triggerIncomingCall(request));
+        throw com.sincgars.console.common.exception.BusinessException.conflict("模拟来电已停用");
     }
 
     /**

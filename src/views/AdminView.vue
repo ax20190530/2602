@@ -84,11 +84,23 @@
                                 <template v-if="currentStandard.importedAt"> · 导入于 {{ currentStandard.importedAt }}</template>
                             </p>
                         </div>
-                        <el-button type="primary" class="square-btn" @click="chooseStandardFile">
-                            <el-icon><Upload /></el-icon>
-                            <span>导入加密文件</span>
+                    </div>
+
+                    <div class="standard-upload">
+                        <label class="fld key-pwd">
+                            <span>文件密码</span>
+                            <el-input ref="standardPasswordRef" v-model="standardPassword" type="password" show-password
+                                :disabled="verifyingStandard" autocomplete="new-password" placeholder="请输入加密文件密码" />
+                        </label>
+                        <el-button type="primary" class="square-btn" :loading="verifyingStandard" @click="chooseStandardFile">
+                            <el-icon v-if="!verifyingStandard"><Upload /></el-icon>
+                            <span>{{ verifyingStandard ? '正在校验…' : '导入加密文件' }}</span>
                         </el-button>
                     </div>
+
+                    <p class="key-sim-note">
+                        加密文件需输入对应文件的解密密码，本地校验通过后才可导入；密码不上传、不落库。
+                    </p>
                 </div>
             </section>
 
@@ -252,27 +264,27 @@
                         <label class="fld key-pwd">
                             <span>文件密码</span>
                             <el-input ref="keyPasswordRef" v-model="keyPassword" type="password" show-password
-                                autocomplete="new-password" placeholder="请输入密钥文件密码" />
+                                :disabled="verifyingKey" autocomplete="new-password" placeholder="请输入密钥文件密码" />
                         </label>
-                        <el-button type="primary" class="square-btn" @click="triggerKeyUpload">
-                            <el-icon><Upload /></el-icon>
-                            <span>上传密钥文件</span>
+                        <el-button type="primary" class="square-btn" :loading="verifyingKey" @click="triggerKeyUpload">
+                            <el-icon v-if="!verifyingKey"><Upload /></el-icon>
+                            <span>{{ verifyingKey ? '正在校验…' : '上传密钥文件' }}</span>
                         </el-button>
                     </div>
 
                     <p class="key-sim-note">
-                        仅保存密钥文件元数据，密码不上传、不落库；密钥内容不回显、不写入日志、不进入 URL。
+                        仅保存密钥文件元数据；密码用于本地解密校验，不上传、不落库，密钥内容不回显、不写入日志、不进入 URL。
                     </p>
                 </div>
             </section>
         </main>
 
         <!-- 隐藏文件选择器 -->
-        <input ref="standardFileInput" class="hidden-input" type="file" accept=".bin,.key,.dat,.txt"
+        <input ref="standardFileInput" class="hidden-input" type="file" accept=".enc,.bin,.key,.dat,.txt"
             @change="onStandardFileSelected" />
         <input ref="customFileInput" class="hidden-input" type="file" accept=".txt,.csv,.json"
             @change="onCustomFileSelected" />
-        <input ref="keyFileInput" class="hidden-input" type="file" accept=".bin,.key,.dat"
+        <input ref="keyFileInput" class="hidden-input" type="file" accept=".enc,.bin,.key,.dat"
             @change="onKeyFileSelected" />
     </div>
 </template>
@@ -291,6 +303,7 @@ import {
     uploadKeyFile,
 } from '@/api/hopset'
 import { toErrorMessage } from '@/api/http'
+import { decryptSecurePackage, SecurePackageError } from '@/utils/securePackage'
 
 const auth = useAuthStore()
 const { isDark, themeLabel, toggleTheme } = useTheme()
@@ -322,6 +335,9 @@ const currentStandard = computed(() => (
     standardChannels[activeChannel.value] || { fileName: '', importedAt: '' }
 ))
 const standardFileInput = ref(null)
+const standardPassword = ref('')
+const standardPasswordRef = ref(null)
+const verifyingStandard = ref(false)
 
 // ================= 信道 07 频点选择 =================
 const selectedFreqs = ref(new Set())
@@ -350,6 +366,7 @@ const keyState = reactive({
 })
 const keyPassword = ref('')
 const keyPasswordRef = ref(null)
+const verifyingKey = ref(false)
 const keyFileInput = ref(null)
 
 const keyRows = computed(() => ([
@@ -436,6 +453,11 @@ function logout() {
 // ================= 标准信道导入 =================
 function chooseStandardFile() {
     if (isCustomChannel.value) return
+    if (!standardPassword.value.trim()) {
+        ElMessage.warning('请先输入加密文件密码')
+        standardPasswordRef.value?.focus()
+        return
+    }
     standardFileInput.value?.click()
 }
 
@@ -447,9 +469,24 @@ async function onStandardFileSelected(event) {
     if (!standardChannels[channel]) return
     const label = channelLabel(channel)
 
+    // 本地用输入的密码解密文件，密码错误或文件不匹配时阻止导入
+    let payload
+    verifyingStandard.value = true
+    try {
+        payload = await decryptSecurePackage(await file.arrayBuffer(), standardPassword.value, 'hopset')
+    } catch (error) {
+        const message = error instanceof SecurePackageError ? error.message : `无法读取文件：${file.name}`
+        ElMessage.error(message)
+        standardPasswordRef.value?.focus()
+        return
+    } finally {
+        verifyingStandard.value = false
+    }
+
+    const freqCount = Number(payload.freqCount) > 0 ? Number(payload.freqCount) : 0
     try {
         await ElMessageBox.confirm(
-            `信道 ${label} 将载入『${file.name}』。文件为加密封装，导入后不可查看或编辑。`,
+            `解密校验通过。信道 ${label} 将载入『${file.name}』${freqCount ? `（${freqCount} 个频点）` : ''}。文件为加密封装，导入后不可查看或编辑。`,
             '导入加密跳频集',
             confirmOptions({ confirmButtonText: '导入' }),
         )
@@ -458,9 +495,10 @@ async function onStandardFileSelected(event) {
     }
 
     try {
-        const result = await importStandardHopset(channel, { fileName: file.name, freqCount: 0 })
+        const result = await importStandardHopset(channel, { fileName: file.name, freqCount })
         standardChannels[channel].fileName = result?.fileName || file.name
         standardChannels[channel].importedAt = result?.updatedAt || todayString()
+        standardPassword.value = ''
         ElMessage.success(`信道 ${label} 已导入 ${file.name}`)
     } catch (error) {
         ElMessage.error(toErrorMessage(error, '跳频集导入失败'))
@@ -657,13 +695,28 @@ function triggerKeyUpload() {
     keyFileInput.value?.click()
 }
 
-function onKeyFileSelected(event) {
+async function onKeyFileSelected(event) {
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
 
+    // 本地用输入的密码解密文件，密码错误或文件不匹配时阻止上传
+    let payload
+    verifyingKey.value = true
+    try {
+        payload = await decryptSecurePackage(await file.arrayBuffer(), keyPassword.value, 'keyset')
+    } catch (error) {
+        const message = error instanceof SecurePackageError ? error.message : `无法读取文件：${file.name}`
+        ElMessage.error(message)
+        keyPasswordRef.value?.focus()
+        return
+    } finally {
+        verifyingKey.value = false
+    }
+
+    const versionText = payload.version ? `（密钥版本 ${payload.version}）` : ''
     ElMessageBox.confirm(
-        `将使用『${file.name}』更新 TSK / TEK。密钥文件内容与密码不会上传到服务器。`,
+        `解密校验通过。将使用『${file.name}』${versionText}更新 TSK / TEK。密钥文件内容与密码不会上传到服务器。`,
         '上传密钥文件',
         confirmOptions({ confirmButtonText: '上传' }),
     ).then(async () => {
@@ -1387,7 +1440,8 @@ function onKeyFileSelected(event) {
     margin-top: 12px;
 }
 
-.key-upload {
+.key-upload,
+.standard-upload {
     display: flex;
     align-items: flex-end;
     gap: 12px;
@@ -1398,7 +1452,8 @@ function onKeyFileSelected(event) {
     max-width: 320px;
 }
 
-.key-upload .square-btn {
+.key-upload .square-btn,
+.standard-upload .square-btn {
     height: 32px;
 }
 

@@ -68,7 +68,7 @@ public class VoiceArchive {
     }
 
     @Transactional
-    public Map<String, String> save(String call, byte[] frames, String sender, Set<String> participants, boolean interrupted) {
+    public Map<String, String> save(String call, byte[] frames, String sender, Set<String> participants, boolean interrupted, String source) {
         Map<String, String> ids = new HashMap<>();
         byte[] wav = toWav(frames);
         db.update("INSERT INTO ptt_recording(call_id,wav) VALUES (?,?)", call, wav);
@@ -81,7 +81,8 @@ public class VoiceArchive {
             m.setMsgType("audio");
             m.setDirection(sent ? "send" : "receive");
             m.setSenderType(sent ? "self" : "radio");
-            m.setRadioName("公共对讲组");
+            m.setRadioCode(source);
+            m.setRadioName(source.isEmpty() ? "来源未上报" : "电台"+source);
             m.setContent(interrupted ? "实时话音（中断）" : "实时话音");
             m.setSentAt(time);
             m.setDuration(String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60));

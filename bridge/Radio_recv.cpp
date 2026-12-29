@@ -1,3 +1,7 @@
+#ifdef SINCGARS_TCP_LAB
+#include "test/TcpStation.h"
+int main(int argc, char** argv) { return lab::run(argc, argv, false); }
+#else
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #ifndef NOMINMAX
@@ -58,75 +62,7 @@ static T MaxValue(T a, T b)
 
 
 
-static const std::string& Base64Chars()
-{
-    static const std::string chars =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    return chars;
-}
-
-static std::string Base64Encode(const uint8_t* data, size_t length)
-{
-    std::string out;
-    out.reserve(((length + 2) / 3) * 4);
-    const std::string& chars = Base64Chars();
-    size_t i = 0;
-    while (i + 2 < length)
-    {
-        const uint32_t v = (static_cast<uint32_t>(data[i]) << 16) |
-                           (static_cast<uint32_t>(data[i + 1]) << 8) |
-                           static_cast<uint32_t>(data[i + 2]);
-        out.push_back(chars[(v >> 18) & 0x3F]);
-        out.push_back(chars[(v >> 12) & 0x3F]);
-        out.push_back(chars[(v >> 6) & 0x3F]);
-        out.push_back(chars[v & 0x3F]);
-        i += 3;
-    }
-    if (i < length)
-    {
-        uint32_t v = static_cast<uint32_t>(data[i]) << 16;
-        if (i + 1 < length) v |= static_cast<uint32_t>(data[i + 1]) << 8;
-        out.push_back(chars[(v >> 18) & 0x3F]);
-        out.push_back(chars[(v >> 12) & 0x3F]);
-        out.push_back(i + 1 < length ? chars[(v >> 6) & 0x3F] : '=');
-        out.push_back('=');
-    }
-    return out;
-}
-
-static std::vector<uint8_t> Base64Decode(const std::string& text)
-{
-    static int table[256];
-    static bool initialized = false;
-    if (!initialized)
-    {
-        std::fill(table, table + 256, -1);
-        const std::string& chars = Base64Chars();
-        for (size_t i = 0; i < chars.size(); ++i)
-        {
-            table[static_cast<unsigned char>(chars[i])] = static_cast<int>(i);
-        }
-        initialized = true;
-    }
-    std::vector<uint8_t> out;
-    out.reserve((text.size() / 4) * 3);
-    uint32_t value = 0;
-    int bits = 0;
-    for (unsigned char c : text)
-    {
-        if (c == '=' || c == '\r' || c == '\n' || c == ' ') continue;
-        const int decoded = table[c];
-        if (decoded < 0) throw std::runtime_error("invalid base64 character");
-        value = (value << 6) | decoded;
-        bits += 6;
-        if (bits >= 8)
-        {
-            bits -= 8;
-            out.push_back(static_cast<uint8_t>((value >> bits) & 0xFF));
-        }
-    }
-    return out;
-}
+#include "StationBase64.h"
 
 static uint8_t AlawEncodeSample(int16_t pcm)
 {
@@ -452,82 +388,10 @@ static bool ConvertWavToPcm16(const std::string& raw, ConvertedWav& result,
     return true;
 }
 
-static std::string JsonGetString(const std::string& line, const std::string& key)
-{
-    const std::string pattern = "\"" + key + "\"";
-    size_t pos = line.find(pattern);
-    if (pos == std::string::npos) return "";
-    pos = line.find(':', pos + pattern.size());
-    if (pos == std::string::npos) return "";
-    ++pos;
-    while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t')) ++pos;
-    if (pos >= line.size() || line[pos] != '"') return "";
-    ++pos;
-    std::string result;
-    while (pos < line.size())
-    {
-        char c = line[pos++];
-        if (c == '\\' && pos < line.size())
-        {
-            char next = line[pos++];
-            switch (next)
-            {
-                case 'n': result.push_back('\n'); break;
-                case 'r': result.push_back('\r'); break;
-                case 't': result.push_back('\t'); break;
-                case '"': result.push_back('"'); break;
-                case '\\': result.push_back('\\'); break;
-                default: result.push_back(next); break;
-            }
-            continue;
-        }
-        if (c == '"') break;
-        result.push_back(c);
-    }
-    return result;
-}
-
-static long long JsonGetInt(const std::string& line, const std::string& key, long long fallback = 0)
-{
-    const std::string pattern = "\"" + key + "\"";
-    size_t pos = line.find(pattern);
-    if (pos == std::string::npos) return fallback;
-    pos = line.find(':', pos + pattern.size());
-    if (pos == std::string::npos) return fallback;
-    ++pos;
-    while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t')) ++pos;
-    if (pos >= line.size()) return fallback;
-    try
-    {
-        return std::stoll(line.substr(pos));
-    }
-    catch (...)
-    {
-        return fallback;
-    }
-}
-
-static std::string JsonEscape(const std::string& text)
-{
-    std::string out;
-    out.reserve(text.size() + 8);
-    for (char c : text)
-    {
-        switch (c)
-        {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default: out.push_back(c); break;
-        }
-    }
-    return out;
-}
+#include "StationJson.h"
 
 #ifndef FPGA_MOCK
-#define FPGA_MOCK 1
+#define FPGA_MOCK 0
 #endif
 
 static std::string g_voiceOutputPath = "outvoice.wav";
@@ -602,7 +466,7 @@ static constexpr int RX_END_RESPONSE_TIMEOUT_MS = 200;
 static constexpr int RX_SOCKET_POLL_TIMEOUT_MS = 5;
 
 
-static constexpr bool IS_DATA_MODE = true;
+
 // ============================================================
 // 全局 Ctrl+C 标志
 // ============================================================
@@ -1408,6 +1272,37 @@ struct ExpectedBusinessHop
 
 class BridgeServer;
 
+#include "StationProtocol.h"
+
+// CVSD decoder output: big-endian PCM16. Preserve split samples across drain calls.
+class VoiceFrames {
+    std::vector<uint8_t> remaining;
+public:
+    template<class Emit>
+    void append(const uint8_t* pcm, size_t size, Emit emit) {
+        remaining.insert(remaining.end(),pcm,pcm+size);
+        size_t i=0;
+        for (; i+320<=remaining.size(); i+=320) {
+            uint8_t frame[160];
+            for (size_t k=0;k<160;k++) {
+                unsigned sample = (remaining[i+2*k]<<8) | remaining[i+2*k+1];
+                frame[k]=AlawEncodeSample(static_cast<int16_t>(sample));
+            }
+            emit(frame);
+        }
+        remaining.erase(remaining.begin(),remaining.begin()+i);
+    }
+    template<class Emit>
+    void finish(Emit emit) {
+        if (remaining.size()>=2) {
+            uint8_t silence[320]={};
+            append(silence,320-remaining.size(),emit);
+        }
+        remaining.clear();
+    }
+};
+
+
 class Receiver
 {
 public:
@@ -1444,16 +1339,6 @@ public:
 
         // 启动时向 FPGA 发送当前 UTC 时间。
         SendTimeSet("startup");
-
-        {
-            std::lock_guard<std::mutex> lock(m_algorithmMutex);
-            SaveConfig();
-            const int ret = InitRx();
-            if (ret != 0)
-            {
-                throw std::runtime_error("InitRx failed: " + std::to_string(ret));
-            }
-        }
 
         m_stage.store(RxStage::Searching);
         m_stop.store(false);
@@ -1501,6 +1386,33 @@ public:
         return m_voiceComplete.load();  //多线下拿到最新的变量值
     }
 
+    bool IsConfigured()
+    {
+        std::lock_guard<std::mutex> guard(m_cycleMutex);
+        return !IsStopped() && m_active.revision > 0 && IsFpgaConnected();
+    }
+
+    template<class Confirm>
+    void Configure(const StationConfig& cfg, Confirm confirm)
+    {
+        std::lock_guard<std::mutex> guard(m_cycleMutex);
+        if (IsStopped() || !IsFpgaConnected()) throw std::runtime_error("FPGA disconnected");
+        if (m_stage.load()!=RxStage::Searching) throw std::runtime_error("RX busy");
+        std::lock_guard<std::mutex> lock(m_algorithmMutex);
+        m_active = {};
+        ++m_generation;
+        m_nSPro_Search_Freq = 0;
+        m_audio = VoiceFrames{};
+        m_rxCall.clear();
+        m_decodedPayload.clear();
+        ClearBusinessTracking();
+        auto actual = ApplyStationSettings(cfg, false, ASIP::InitRx, true);
+        if (IsStopped() || !IsFpgaConnected()) throw std::runtime_error("FPGA disconnected");
+        m_voiceMode.store(actual.mode=="voice");
+        m_active = actual;
+        confirm(m_active);
+    }
+
     bool IsFpgaConnected() const
     {
         return m_fpga.IsConnected();
@@ -1516,8 +1428,7 @@ public:
         m_bridge = bridge;
     }
 
-    void NotifyBridgeVoiceFile(const std::vector<uint8_t>& pcm, int durationMs);
-    void NotifyBridgeTextMessage(const std::string& text);
+    void Publish(const std::string& line);
 
 private:
     uint16_t NextSequence()
@@ -1531,7 +1442,14 @@ private:
 
     int InitRx()
     {
-        return ASIP::InitRx();
+        try {
+            ApplyStationSettings(m_active, false, ASIP::InitRx, false);
+            return 0;
+        } catch (...) {
+            m_active = {};
+            Publish("{\"type\":\"configurationLost\",\"role\":\"recv\"}");
+            throw;
+        }
     }
 
     RxFreqOut GetSearchFrequency()
@@ -1655,13 +1573,22 @@ private:
     {
         std::vector<uint8_t> pending;
         pending.reserve(8192);
+        uint64_t generation = 0;
 
         uint8_t receiveBuffer[4096]{};
 
         while (!m_stop.load())
         {
+            const auto before = m_generation.load();
             const int received = m_fpga.Receive(receiveBuffer, static_cast<int>(sizeof(receiveBuffer)));
 
+            std::lock_guard<std::mutex> guard(m_cycleMutex);
+            if (generation != m_generation) {
+                pending.clear();
+                generation = m_generation.load();
+                if (received >= 0 && before != generation) continue;
+            }
+            if (received >= 0 && !m_active.revision) continue;
             if (received == 0)
             {
                 CheckFpgaDataIdleTimeout();
@@ -1674,6 +1601,7 @@ private:
                 {
                     fprintf(stderr, "TCP receive failed or connection closed\n");
                     m_stop.store(true);
+                    Publish("{\"type\":\"configurationLost\",\"role\":\"recv\"}");
                 }
 
                 break;
@@ -1752,9 +1680,15 @@ private:
 
             if (now < nextSearch)
             {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 continue;
             }
 
+            std::lock_guard<std::mutex> guard(m_cycleMutex);
+            if (!m_active.revision) {
+                nextSearch = now + std::chrono::milliseconds(50);
+                continue;
+            }
             nextSearch = now + std::chrono::seconds(SEARCH_INTERVAL_SECONDS);
 
             if (m_stage.load() != RxStage::Searching)
@@ -1787,7 +1721,7 @@ private:
                                                                     NextSequence(),
                                                                     frequency.nFreq,
                                                                     executeTime);
-#else if
+#else
                 const std::vector<uint8_t> frame = FpgaProtocol::BuildFrequencyFrame(
                     NextSequence(),
                     frequency.nFreq,
@@ -1804,6 +1738,8 @@ private:
             catch (const std::exception& error)
             {
                 fprintf(stderr, "search worker failed: %s\n", error.what());
+                if (!m_active.revision) continue;
+                Publish("{\"type\":\"configurationLost\",\"role\":\"recv\"}");
                 m_stop.store(true);
                 m_fpga.Close();
                 break;
@@ -2083,7 +2019,7 @@ private:
     void HandleDataFrame(
         const uint8_t* frame)
     {
-        if (!g_voiceOutputPath.empty())
+        if (m_voiceMode.load())
         {
             const std::vector<uint8_t> markerPayload =
                 FpgaProtocol::ExtractPayload18(frame);
@@ -2094,16 +2030,9 @@ private:
                     VOICE_END_MARKER,
                     sizeof(VOICE_END_MARKER)) == 0)
             {
-                WriteVoiceWavFile(
-                    g_voiceOutputPath,
-                    m_voicePcm);
-
-                const int durationMs = static_cast<int>(
-                    m_voicePcm.size() * 1000ULL / 16000ULL);
-
-                NotifyBridgeVoiceFile(m_voicePcm, durationMs);
-                m_decodedPayload.clear();
-
+                FinalizeReceivedPayload();
+                if (!g_voiceOutputPath.empty() && !m_voicePcm.empty())
+                    WriteVoiceWavFile(g_voiceOutputPath,m_voicePcm);
                 printf(
                     "voice end marker received, totalPcm=%u, audio complete\n",
                     static_cast<unsigned int>(m_voicePcm.size()));
@@ -2449,94 +2378,35 @@ private:
             sizeof(report));
     }
 
-    static bool IsPrintableTextPayload(const std::vector<uint8_t>& data, std::string& text)
+    void EmitVoiceFrame(const uint8_t* frame)
     {
-        size_t length = data.size();
-        while (length > 0 && data[length - 1] == 0x00)
-        {
-            --length;
+        if (m_rxCall.empty()) {
+            m_rxCall = "rx-" + std::to_string(++m_callNumber);
+            m_rxSeq = 0;
+            std::string source;
+#ifdef STATION_RX_SOURCE
+            source = STATION_RX_SOURCE();
+#endif
+            Publish("{\"type\":\"rxVoiceStart\",\"callId\":\"" + m_rxCall +
+                    "\",\"sampleRate\":8000,\"radioCode\":\"" + JsonEscape(source) + "\"}");
         }
-        if (length == 0) return false;
-
-        std::string out;
-        out.reserve(length);
-        size_t i = 0;
-        while (i < length)
-        {
-            const uint8_t b = data[i];
-            if (b < 0x80)
-            {
-                if (b == '\r' || b == '\n' || b == '\t' || (b >= 0x20 && b <= 0x7E))
-                {
-                    out.push_back(static_cast<char>(b));
-                    ++i;
-                    continue;
-                }
-                return false;
-            }
-
-            size_t seqLen = 0;
-            uint32_t cp = 0;
-            if ((b & 0xE0) == 0xC0)
-            {
-                seqLen = 2;
-                cp = b & 0x1F;
-                if (cp < 2) return false;
-            }
-            else if ((b & 0xF0) == 0xE0)
-            {
-                seqLen = 3;
-                cp = b & 0x0F;
-            }
-            else if ((b & 0xF8) == 0xF0)
-            {
-                seqLen = 4;
-                cp = b & 0x07;
-                if (cp > 4) return false;
-            }
-            else
-            {
-                return false;
-            }
-
-            if (i + seqLen > length) return false;
-            for (size_t k = 1; k < seqLen; ++k)
-            {
-                const uint8_t cont = data[i + k];
-                if ((cont & 0xC0) != 0x80) return false;
-                cp = (cp << 6) | (cont & 0x3F);
-            }
-            if (seqLen == 3 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) return false;
-            if (seqLen == 4 && (cp < 0x10000 || cp > 0x10FFFF)) return false;
-            if (cp < 0x20 || cp == 0x7F || (cp >= 0x80 && cp <= 0x9F)) return false;
-
-            out.append(reinterpret_cast<const char*>(data.data() + i), seqLen);
-            i += seqLen;
-        }
-        if (out.empty()) return false;
-        text = out;
-        return true;
+        Publish("{\"type\":\"rxVoiceFrame\",\"callId\":\"" + m_rxCall +
+                "\",\"seq\":" + std::to_string(m_rxSeq++) +
+                ",\"frame\":\"" + Base64Encode(frame,160) + "\"}");
     }
 
     void FinalizeReceivedPayload()
     {
-        if (m_decodedPayload.empty()) return;
-
-        std::vector<uint8_t> payload;
-        payload.swap(m_decodedPayload);
-
-        std::string text;
-        if (IsPrintableTextPayload(payload, text))
-        {
-            m_voicePcm.clear();
-            m_voiceBytesSinceWrite = 0;
-            m_voiceEmptyDrainLogs = 0;
-
-            printf("[recv] received text message bytes=%u text=\"%s\"\n",
-                   static_cast<unsigned int>(payload.size()),
-                   text.c_str());
-            NotifyBridgeTextMessage(text);
-            return;
+        m_audio.finish([this](const uint8_t* f) { EmitVoiceFrame(f); });
+        if (!m_rxCall.empty()) {
+            Publish("{\"type\":\"rxVoiceEnd\",\"callId\":\"" + m_rxCall +
+                    "\",\"frames\":" + std::to_string(m_rxSeq) + "}");
+            m_rxCall.clear();
+        }
+        if (!m_decodedPayload.empty()) {
+            Publish("{\"type\":\"rxPacket\",\"payload\":\"" +
+                    Base64Encode(m_decodedPayload.data(),m_decodedPayload.size()) + "\"}");
+            m_decodedPayload.clear();
         }
     }
 
@@ -2579,71 +2449,19 @@ private:
                     "invalid GetOutRxData result");
             }
 
-            m_decodedPayload.insert(
-                m_decodedPayload.end(),
-                output.begin(),
-                output.begin() + outputLength);
-
-            if (!g_voiceOutputPath.empty())
-            {
-                /*
-                 * 当前已切换到 0x01 话音模式，算法 CVSD 解码
-                 * 输出为 16-bit 大端 PCM，WAV 需要小端。
-                 */
-                if (IS_DATA_MODE) {
-                    m_voicePcm.insert(
-                        m_voicePcm.end(), output.begin(), output.begin() + outputLength
-                    );
-                }
-                else {
-                    for (int i = 0; i + 1 < outputLength; i += 2)
-                    {
-                        m_voicePcm.push_back(
-                            output[static_cast<size_t>(i + 1)]);
-                        m_voicePcm.push_back(
-                            output[static_cast<size_t>(i)]);
-                    }
-                }
-
-                m_voiceBytesSinceWrite +=
-                    static_cast<size_t>(outputLength);
-
- /*               printf("GetOutRxData voice: ret=%d len=%d totalPcm=%u\n",
-                        ret,
-                        outputLength,
-                        static_cast<unsigned int>(m_voicePcm.size()));*/
-
-                printf(
-                    "decode length=%d, hex=%s \n",
-                    outputLength,
-                    HexDump(output.data(), static_cast<size_t>(outputLength)).c_str()
-                );
-
-                if (m_voiceBytesSinceWrite >= 4096)
-                {
-                    WriteVoiceWavFile(
-                        g_voiceOutputPath,
-                        m_voicePcm);
-
-                    m_voiceBytesSinceWrite = 0;
-                }
-
+            if (!m_voiceMode.load()) {
+                if (m_decodedPayload.size()+outputLength > 256*1024)
+                    throw std::runtime_error("oversize RX packet");
+                m_decodedPayload.insert(m_decodedPayload.end(),output.begin(),output.begin()+outputLength);
                 continue;
             }
-
-            // Windows 下将 stdout 设置为二进制模式，
-            // 避免业务数据中的 0x0A 被转换。
-            std::cout.write(
-                reinterpret_cast<const char*>(
-                    output.data()),
-                outputLength);
-            std::cout.flush();
-
-            printf(
-                "decode length=%d, hex=%s \n",
-                outputLength,
-                HexDump(output.data(), static_cast<size_t>(outputLength)).c_str()
-            );
+            m_audio.append(output.data(),outputLength,[this](const uint8_t* f) { EmitVoiceFrame(f); });
+            if (!g_voiceOutputPath.empty()) {
+                for (int i=0; i+1<outputLength; i+=2) {
+                    m_voicePcm.push_back(output[i+1]);
+                    m_voicePcm.push_back(output[i]);
+                }
+            }
         }
     }
 
@@ -2856,6 +2674,15 @@ private:
     std::atomic<RxStage> m_stage;
 
     uint32_t m_sequence;
+    // Serialize an entire frame/search cycle with mode changes, never blocking recv().
+    std::mutex m_cycleMutex;
+    StationConfig m_active;
+    std::atomic<uint64_t> m_generation{0};
+    std::atomic<bool> m_voiceMode{false};
+    VoiceFrames m_audio;
+    std::string m_rxCall;
+    unsigned m_rxSeq = 0;
+    uint64_t m_callNumber = 0;
     std::mutex m_sequenceMutex;
 
     /*
@@ -2987,54 +2814,7 @@ public:
         std::thread([this]() { AcceptLoop(); }).detach();
     }
 
-    void StartConsoleThread()
-    {
-        std::thread([this]() { InputLoop(); }).detach();
-    }
-
-    void PushReceivedVoiceFile(
-        const std::string& path,
-        const std::vector<uint8_t>& pcm,
-        int durationMs)
-    {
-        if (pcm.empty()) return;
-        const std::vector<uint8_t> wav = BuildVoiceWavBytes(pcm);
-        if (wav.empty()) return;
-
-        std::string fileName = "outvoice.wav";
-        const size_t slash = path.find_last_of("/\\");
-        if (slash != std::string::npos) fileName = path.substr(slash + 1);
-        if (fileName.empty()) fileName = "outvoice.wav";
-        fileName = SanitizeFileName(fileName);
-
-        const std::string payload = Base64Encode(wav.data(), wav.size());
-        std::ostringstream out;
-        out << "{\"type\":\"rxVoiceFile\",\"fileName\":\"" << JsonEscape(fileName)
-            << "\",\"mime\":\"audio/wav\",\"sampleRate\":8000"
-            << ",\"channels\":1,\"durationMs\":" << durationMs
-            << ",\"radioCode\":\"" << JsonEscape(m_radioCode)
-            << "\",\"radioName\":\"" << JsonEscape(m_radioName)
-            << "\",\"payload\":\"" << payload << "\"}";
-        if (!SendToBackend(out.str()))
-        {
-            printf("[recv] 话音文件推送失败：后台未连接 fileName=%s\n", fileName.c_str());
-            return;
-        }
-        printf("[recv] 已推送话音文件到前台 fileName=%s durationMs=%d bytes=%u\n",
-               fileName.c_str(),
-               durationMs,
-               static_cast<unsigned int>(wav.size()));
-    }
-
-    void PushReceivedTextMessage(const std::string& text)
-    {
-        if (!SendRxDataToFrontend(text))
-        {
-            printf("[recv] 报文回传失败：后台未连接 text=\"%s\"\n", text.c_str());
-            return;
-        }
-        printf("[recv] 已回传收到报文到前台 text=\"%s\"\n", text.c_str());
-    }
+    void Publish(const std::string& line) { SendToBackend(line); }
 
 private:
     void AcceptLoop()
@@ -3059,7 +2839,8 @@ private:
                 m_clientConn = conn;
             }
             printf("[bridge] backend connected\n");
-            m_relayId.clear();
+            m_mode.clear();
+            m_radioCode.clear();
             ServeClient(conn);
             {
                 std::lock_guard<std::mutex> lock(m_clientMutex);
@@ -3096,219 +2877,6 @@ private:
         return true;
     }
 
-    bool SendRxDataToFrontend(const std::string& text)
-    {
-        std::ostringstream out;
-        out << "{\"type\":\"rxData\",\"text\":\"" << JsonEscape(text)
-            << "\",\"radioCode\":\"" << JsonEscape(m_radioCode)
-            << "\",\"radioName\":\"" << JsonEscape(m_radioName) << "\"}";
-        return SendToBackend(out.str());
-    }
-
-    void InputLoop()
-    {
-        printf("[console] 可用命令：data <文本> 发送到前台 | voice [毫秒] 发送模拟话音 | wav <路径> 发送本地 wav 文件 | help\n");
-        std::string line;
-        while (std::getline(std::cin, line))
-        {
-            HandleConsoleLine(line);
-        }
-    }
-
-    void PrintConsoleHelp()
-    {
-        printf("[console] data <文本>   向后台发送一条文本数据，前台通讯列表显示为电台消息\n"
-               "[console] voice [毫秒]  向后台发送一段模拟话音（默认 1500ms），前台实时播放并生成话音记录\n"
-               "[console] wav <路径>    读取本地 .wav 文件发送到前台，前台生成话音记录并可播放\n");
-    }
-
-    void HandleConsoleLine(std::string line)
-    {
-        line = Trim(line);
-        if (line.empty()) return;
-
-        if (line == "help")
-        {
-            PrintConsoleHelp();
-            return;
-        }
-        if (line.rfind("data", 0) == 0 && (line.size() == 4 || line[4] == ' ' || line[4] == '\t'))
-        {
-            std::string text = line.size() > 5 ? line.substr(5) : "";
-            size_t textStart = 0;
-            while (textStart < text.size() && (text[textStart] == ' ' || text[textStart] == '\t'))
-            {
-                ++textStart;
-            }
-            if (textStart > 0) text.erase(0, textStart);
-            if (text.empty())
-            {
-                printf("[console] 用法：data <文本>\n");
-                return;
-            }
-            if (SendRxDataToFrontend(text))
-            {
-                printf("[tx] 已向后台发送数据 -> %s\n", text.c_str());
-            }
-            else
-            {
-                printf("[tx] 发送失败：后台未连接（请确认 Spring Boot 已启动，且 radio.bridge.host 指向本机 IP，端口与桥接监听端口一致）\n");
-            }
-            return;
-        }
-        if (line == "voice" || line.rfind("voice ", 0) == 0)
-        {
-            int durationMs = 1500;
-            if (line.size() > 6)
-            {
-                try
-                {
-                    durationMs = std::stoi(line.substr(6));
-                }
-                catch (...)
-                {
-                    durationMs = 1500;
-                }
-            }
-            durationMs = MaxValue(200, MinValue(10000, durationMs));
-            SendSimulatedVoice(durationMs);
-            return;
-        }
-        if (line == "wav" || line.compare(0, 4, "wav ") == 0)
-        {
-            const std::string path = line.size() > 3 ? Trim(line.substr(3)) : "";
-            if (path.empty())
-            {
-                printf("[console] 用法：wav <本地 .wav 文件路径>\n");
-                return;
-            }
-            SendLocalWavFile(path);
-            return;
-        }
-        printf("[console] 未知命令：%s（输入 help 查看命令）\n", line.c_str());
-    }
-
-    void SendLocalWavFile(const std::string& rawPath)
-    {
-        std::string path = rawPath;
-        if (path.size() >= 2 &&
-            ((path.front() == '"' && path.back() == '"') ||
-             (path.front() == '\'' && path.back() == '\'')))
-        {
-            path = path.substr(1, path.size() - 2);
-        }
-        const std::filesystem::path filePath = std::filesystem::u8path(path);
-        std::ifstream input(filePath, std::ios::binary);
-        if (!input)
-        {
-            printf("[tx] 无法打开本地 wav 文件：%s\n", path.c_str());
-            return;
-        }
-        input.seekg(0, std::ios::end);
-        const std::streamoff length = input.tellg();
-        if (length <= 0 || length > 20 * 1024 * 1024)
-        {
-            printf("[tx] 本地 wav 文件为空或超过 20MB 限制：%s\n", path.c_str());
-            return;
-        }
-        input.seekg(0, std::ios::beg);
-        std::string raw(static_cast<size_t>(length), '\0');
-        input.read(&raw[0], static_cast<std::streamsize>(length));
-        if (!input)
-        {
-            printf("[tx] 读取本地 wav 文件失败：%s\n", path.c_str());
-            return;
-        }
-
-        ConvertedWav converted;
-        std::string error;
-        if (!ConvertWavToPcm16(raw, converted, error))
-        {
-            printf("[tx] 解析本地 wav 失败：%s\n", error.c_str());
-            return;
-        }
-
-        const std::string fileName = SanitizeFileName(filePath.filename().u8string());
-        const std::string payload = Base64Encode(
-            reinterpret_cast<const uint8_t*>(converted.bytes.data()), converted.bytes.size());
-
-        printf("[tx] 读取本地 wav: name=%s sourceFormat=%d sourceBits=%d sampleRate=%d channels=%d durationMs=%d wavBytes=%u\n",
-               fileName.c_str(),
-               converted.sourceFormat,
-               converted.sourceBits,
-               converted.sampleRate,
-               converted.channels,
-               converted.durationMs,
-               static_cast<unsigned int>(converted.bytes.size()));
-
-        std::ostringstream out;
-        out << "{\"type\":\"rxVoiceFile\",\"fileName\":\"" << JsonEscape(fileName)
-            << "\",\"mime\":\"audio/wav\",\"sampleRate\":" << converted.sampleRate
-            << ",\"channels\":" << converted.channels
-            << ",\"durationMs\":" << converted.durationMs
-            << ",\"radioCode\":\"" << JsonEscape(m_radioCode)
-            << "\",\"radioName\":\"" << JsonEscape(m_radioName)
-            << "\",\"payload\":\"" << payload << "\"}";
-        if (!SendToBackend(out.str()))
-        {
-            printf("[tx] 发送失败：后台未连接（请先启动 Spring Boot 后端）\n");
-            return;
-        }
-        printf("[tx] 本地话音已发送到前台 fileName=%s durationMs=%d\n",
-               fileName.c_str(), converted.durationMs);
-    }
-
-    void SendSimulatedVoice(int durationMs)
-    {
-        const int frameCount = MaxValue(1, durationMs / 20);
-        const std::string callId = "cpp-voice-" + std::to_string(++m_voiceCallSeq);
-        {
-            std::ostringstream out;
-            out << "{\"type\":\"rxVoiceStart\",\"callId\":\"" << callId
-                << "\",\"radioCode\":\"" << JsonEscape(m_radioCode)
-                << "\",\"radioName\":\"" << JsonEscape(m_radioName) << "\"}";
-            if (!SendToBackend(out.str()))
-            {
-                printf("[tx] 发送话音失败：后台未连接（请确认 Spring Boot 已启动，且 radio.bridge.host 指向本机 IP，端口与桥接监听端口一致）\n");
-                return;
-            }
-        }
-        printf("[tx] 开始向后台发送模拟话音 callId=%s durationMs=%d\n",
-               callId.c_str(), frameCount * 20);
-
-        const double twoPi = 6.28318530717958647692;
-        int sampleIndex = 0;
-        for (int frameIndex = 0; frameIndex < frameCount; ++frameIndex)
-        {
-            std::vector<uint8_t> alaw(ALAW_FRAME_BYTES);
-            for (int i = 0; i < ALAW_FRAME_BYTES; ++i)
-            {
-                const double t = static_cast<double>(sampleIndex++) / 8000.0;
-                const double envelope = 0.55 + 0.45 * std::sin(twoPi * 4.0 * t);
-                const double sample = 7000.0 * envelope * std::sin(twoPi * 520.0 * t);
-                alaw[i] = AlawEncodeSample(static_cast<int16_t>(sample));
-            }
-            const std::string frameBase64 = Base64Encode(alaw.data(), alaw.size());
-            std::ostringstream out;
-            out << "{\"type\":\"rxVoiceFrame\",\"callId\":\"" << callId
-                << "\",\"seq\":" << frameIndex
-                << ",\"frame\":\"" << frameBase64 << "\"}";
-            if (!SendToBackend(out.str()))
-            {
-                printf("[tx] 话音帧发送中断：后台连接已断开\n");
-                return;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        }
-        {
-            std::ostringstream out;
-            out << "{\"type\":\"rxVoiceEnd\",\"callId\":\"" << callId
-                << "\",\"durationMs\":" << (frameCount * 20) << "}";
-            SendToBackend(out.str());
-        }
-        printf("[tx] 模拟话音发送完成 callId=%s\n", callId.c_str());
-    }
-
     void ServeClient(SOCKET conn)
     {
         std::string buffer;
@@ -3339,49 +2907,6 @@ private:
         SendLine(conn, out.str());
     }
 
-    void Relay(SOCKET conn, const std::string& line, const std::string& type, long long id)
-    {
-        const auto call = JsonGetString(line, "callId");
-        if (call.empty() || call.size() > 64 ||
-            call.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != std::string::npos)
-            throw std::runtime_error("invalid relay callId");
-        std::ostringstream event;
-        event << "{\"callId\":\"" << call << "\",\"relay\":\"group\",\"type\":\"rxVoice";
-        if (type == "voiceStart")
-        {
-            if (JsonGetInt(line, "sampleRate", 0) != 8000) throw std::runtime_error("invalid relay rate");
-            m_relayId = call;
-            m_relaySeq = 0;
-            event << "Start\",\"sampleRate\":8000}";
-        }
-        else if (call != m_relayId)
-        {
-            throw std::runtime_error("inactive relay call");
-        }
-        else if (type == "voiceFrame")
-        {
-            const auto seq = JsonGetInt(line, "seq", -1);
-            const auto frame = JsonGetString(line, "frame");
-            if (seq != m_relaySeq || seq >= 3000 || frame.size() != 216 ||
-                Base64Decode(frame).size() != static_cast<size_t>(ALAW_FRAME_BYTES))
-                throw std::runtime_error("invalid relay frame");
-            event << "Frame\",\"seq\":" << seq << ",\"frame\":\"" << JsonEscape(frame) << "\"}";
-            ++m_relaySeq;
-        }
-        else
-        {
-            event << "End\",\"frames\":" << m_relaySeq << "}";
-            m_relayId.clear();
-        }
-        SendLine(conn, event.str());
-        if (type != "voiceFrame")
-        {
-            printf("[relay] %s callId=%s frames=%d\n", type.c_str(), call.c_str(), m_relaySeq);
-            SendLine(conn, "{\"type\":\"" + std::string(type == "voiceStart" ? "voiceStarted" : "voiceResult") +
-                "\",\"id\":" + std::to_string(id) + ",\"callId\":\"" + call + "\"}");
-        }
-    }
-
     void HandleLine(SOCKET conn, const std::string& line)
     {
         const std::string type = JsonGetString(line, "type");
@@ -3397,138 +2922,29 @@ private:
                 return;
             }
 
+            if (type == "configure")
+            {
+                m_mode.clear();
+                m_radioCode.clear();
+                if (id < 1) throw std::runtime_error("invalid configuration id");
+                m_rx.Configure(StationConfig::parse(line), [&](const StationConfig& cfg) {
+                    m_mode = cfg.mode;
+                    m_radioCode = cfg.networkId;
+                    SendLine(conn, cfg.ack(id,"recv"));
+                });
+                return;
+            }
+
             if (type == "status")
             {
+                if (!m_rx.IsConfigured()) {
+                    m_mode.clear();
+                    m_radioCode.clear();
+                }
                 std::ostringstream out;
                 out << "{\"type\":\"status\",\"id\":" << id
                     << ",\"payload\":{\"fpgaConnected\":" << (m_rx.IsFpgaConnected() ? "true" : "false")
-                    << ",\"mode\":\"asip\",\"codec\":\"alaw8k->pcm16-8k\",\"voiceActive\":false}}";
-                SendLine(conn, out.str());
-                return;
-            }
-
-            if (type == "attachmentChunk")
-            {
-                const auto transfer = JsonGetString(line, "transfer");
-                const auto seq = JsonGetInt(line, "seq", -1);
-                const auto encoded = JsonGetString(line, "data");
-                if (transfer.size() != 36 || transfer.find_first_not_of("0123456789abcdef-") != std::string::npos ||
-                    seq < 0 || encoded.empty() || encoded.size() > 87384)
-                    throw std::runtime_error("invalid attachment chunk");
-                const auto data = Base64Decode(encoded);
-                if (data.empty() || data.size() > 65536) throw std::runtime_error("invalid attachment size");
-                std::ostringstream out;
-                out << "{\"type\":\"attachmentResult\",\"id\":" << id
-                    << ",\"transfer\":\"" << transfer << "\",\"seq\":" << seq
-                    << ",\"data\":\"" << Base64Encode(data.data(), data.size()) << "\"}";
-                SendLine(conn, out.str());
-                if (seq == 0 || JsonGetInt(line, "last", 0) == 1)
-                    printf("[attachment] %s seq=%lld bytes=%u\n",
-                           transfer.c_str(), seq, static_cast<unsigned int>(data.size()));
-                return;
-            }
-
-            if (type == "txData")
-            {
-                ReplyError(conn, id, "接收端不支持发送数据：请连接发送端桥接端口");
-                return;
-            }
-
-            if ((type == "voiceStart" || type == "voiceFrame" || type == "voiceEnd")
-                && JsonGetString(line, "relay") == "group")
-            {
-                Relay(conn, line, type, id);
-                return;
-            }
-
-            if (type == "voiceStart" || type == "voiceFrame" || type == "voiceEnd")
-            {
-                ReplyError(conn, id, "接收端不支持发送话音：请连接发送端桥接端口");
-                return;
-            }
-
-            if (type == "voiceFile")
-            {
-                const std::string rawName = JsonGetString(line, "fileName");
-                const std::string payload = JsonGetString(line, "payload");
-                const std::string fileName = SanitizeFileName(
-                    rawName.empty() ? "voice_download.wav" : rawName);
-                if (payload.empty())
-                {
-                    ReplyError(conn, id, "voiceFile payload 为空或不是合法的 Base64 字符串");
-                    return;
-                }
-                std::vector<uint8_t> bytes;
-                try
-                {
-                    bytes = Base64Decode(payload);
-                }
-                catch (const std::exception&)
-                {
-                    ReplyError(conn, id, "voiceFile payload 为空或不是合法的 Base64 字符串");
-                    return;
-                }
-                if (bytes.empty())
-                {
-                    ReplyError(conn, id, "voiceFile payload 解码后为空");
-                    return;
-                }
-
-                const size_t previewLength = MinValue<size_t>(100, bytes.size());
-                const std::string first100Hex = HexDump(bytes.data(), previewLength);
-                const std::string first100Ascii = ToAsciiPreview(bytes.data(), previewLength);
-
-                printf("[file] 收到前台话音文件 name=%s bytes=%u\n",
-                       fileName.c_str(), static_cast<unsigned int>(bytes.size()));
-                printf("[file] 前 %u 字节(HEX): %s\n",
-                       static_cast<unsigned int>(previewLength), first100Hex.c_str());
-                printf("[file] 前 %u 字节(ASCII): %s\n",
-                       static_cast<unsigned int>(previewLength), first100Ascii.c_str());
-
-                std::error_code dirError;
-                const std::filesystem::path dir = std::filesystem::u8path(m_voiceDir);
-                std::filesystem::create_directories(dir, dirError);
-                if (dirError)
-                {
-                    const std::string message = "创建话音保存目录失败: " + dirError.message();
-                    printf("[file] %s\n", message.c_str());
-                    ReplyError(conn, id, message);
-                    return;
-                }
-                const std::filesystem::path target = dir / std::filesystem::u8path(fileName);
-                std::ofstream output(target, std::ios::binary | std::ios::trunc);
-                if (!output)
-                {
-                    const std::string message = "无法写入话音文件: " + target.u8string();
-                    printf("[file] %s\n", message.c_str());
-                    ReplyError(conn, id, message);
-                    return;
-                }
-                output.write(reinterpret_cast<const char*>(bytes.data()),
-                             static_cast<std::streamsize>(bytes.size()));
-                output.close();
-                if (!output)
-                {
-                    const std::string message = "保存话音文件失败: " + target.u8string();
-                    printf("[file] %s\n", message.c_str());
-                    ReplyError(conn, id, message);
-                    return;
-                }
-
-                std::error_code absoluteError;
-                const std::filesystem::path absolutePath =
-                    std::filesystem::absolute(target, absoluteError);
-                const std::string savedPath =
-                    absoluteError ? target.u8string() : absolutePath.u8string();
-                printf("[file] 已保存话音文件 -> %s\n", savedPath.c_str());
-
-                std::ostringstream out;
-                out << "{\"type\":\"voiceFileResult\",\"id\":" << id
-                    << ",\"ok\":true,\"fileName\":\"" << JsonEscape(fileName)
-                    << "\",\"bytes\":" << bytes.size()
-                    << ",\"first100Hex\":\"" << first100Hex
-                    << "\",\"first100Ascii\":\"" << JsonEscape(first100Ascii)
-                    << "\",\"savedPath\":\"" << JsonEscape(savedPath) << "\"}";
+                    << ",\"networkId\":\"" << m_radioCode << "\",\"mode\":\"" << m_mode << "\",\"codec\":\"alaw8k->pcm16-8k\",\"voiceActive\":false}}";
                 SendLine(conn, out.str());
                 return;
             }
@@ -3547,8 +2963,7 @@ private:
     std::string m_voiceDir;
     std::string m_radioCode;
     std::string m_radioName;
-    std::string m_relayId;
-    int m_relaySeq = 0;
+    std::string m_mode;
     std::mutex m_clientMutex;
     std::mutex m_sendMutex;
     SOCKET m_clientConn = INVALID_SOCKET;
@@ -3556,25 +2971,11 @@ private:
     uint64_t m_voiceCallSeq = 0;
 };
 
-void Receiver::NotifyBridgeVoiceFile(const std::vector<uint8_t>& pcm, int durationMs)
+void Receiver::Publish(const std::string& line)
 {
-    if (m_bridge != nullptr)
-    {
-        m_bridge->PushReceivedVoiceFile(g_voiceOutputPath, pcm, durationMs);
-    }
+    if (m_bridge) m_bridge->Publish(line);
 }
 
-void Receiver::NotifyBridgeTextMessage(const std::string& text)
-{
-    if (m_bridge != nullptr)
-    {
-        m_bridge->PushReceivedTextMessage(text);
-    }
-}
-
-// ============================================================
-// 命令行参数
-// ============================================================
 static void PrintUsage(const char* program)
 {
     printf(
@@ -3724,7 +3125,7 @@ int main(int argc, char* argv[])
         try
         {
             server.Bind();
-            server.StartAcceptLoop();
+            // Start accepting only after the receiver has initialized.
         }
         catch (const std::exception& serverError)
         {
@@ -3733,9 +3134,10 @@ int main(int argc, char* argv[])
                 "bridge server start failed: %s\n",
                 serverError.what());
         }
-        server.StartConsoleThread();
 
-        receiver.Start();  //构建Receiver对象，并启动接收线程
+
+        receiver.Start();
+        server.StartAcceptLoop();  //构建Receiver对象，并启动接收线程
         printf("main_recv connected to %s:%u\n", fpgaIp.c_str(), static_cast<unsigned int>(fpgaPort));
         printf("Press Ctrl+C to exit.\n");
 
@@ -3757,3 +3159,4 @@ int main(int argc, char* argv[])
     WSACleanup();
     return exitCode;
 }
+#endif // SINCGARS_TCP_LAB

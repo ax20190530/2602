@@ -158,12 +158,12 @@ const handleSave = async () => {
         activeChannel: editForm.activeChannel,
         networkId: editForm.networkId
     }
-    store.updateConfig(patch)
+    if (!/^[0-9]{1,16}$/.test(patch.networkId.trim())) return ElMessage.warning("网络ID须为1至16位数字")
 
     try {
-        await store.saveWorkConfig()
+        await store.saveWorkConfig(patch)
         visible.value = false
-        ElMessage.success('参数配置已更新')
+        ElMessage.info('参数已保存，等待本站收发程序确认')
     } catch (error) {
         ElMessage.error(toErrorMessage(error, '参数配置保存失败'))
     }

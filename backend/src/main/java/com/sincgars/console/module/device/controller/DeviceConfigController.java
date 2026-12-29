@@ -1,5 +1,6 @@
 package com.sincgars.console.module.device.controller;
 
+import com.sincgars.console.module.radio.bridge.RadioBridgeClient;
 import com.sincgars.console.common.api.R;
 import com.sincgars.console.module.device.dto.NetworkConfigRequest;
 import com.sincgars.console.module.device.dto.WorkConfigRequest;
@@ -23,9 +24,11 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/config")
 public class DeviceConfigController {
 
+    private final RadioBridgeClient bridge;
     private final DeviceConfigService deviceConfigService;
 
-    public DeviceConfigController(DeviceConfigService deviceConfigService) {
+    public DeviceConfigController(DeviceConfigService deviceConfigService, RadioBridgeClient bridge) {
+        this.bridge = bridge;
         this.deviceConfigService = deviceConfigService;
     }
 
@@ -38,7 +41,7 @@ public class DeviceConfigController {
     @Operation(summary = "更新工作配置", description = "保存波形、报文模式、速率、信道等工作参数")
     @PutMapping("/work")
     public R<WorkConfig> updateWorkConfig(@Valid @RequestBody WorkConfigRequest request) {
-        return R.ok(deviceConfigService.updateWorkConfig(request));
+        return R.ok(bridge.update(() -> deviceConfigService.updateWorkConfig(request)));
     }
 
     @Operation(summary = "获取网络配置", description = "返回 IP、子网掩码、网关与 MAC 地址")
