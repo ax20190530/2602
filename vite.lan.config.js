@@ -16,6 +16,26 @@ export default {
     cors: false,
     https: { cert: readFileSync(LAN_TLS_CERT), key: readFileSync(LAN_TLS_KEY) },
     proxy: {
+      // 仅转发内网 XYZ 瓦片，浏览器凭证不发送给 HTTP 地图服务器。
+      '/map/': {
+        target: 'http://192.168.1.252:7050',
+        changeOrigin: true,
+        proxyTimeout: 10000,
+        bypass(req) {
+          if (!['GET', 'HEAD'].includes(req.method) ||
+              !/^\/map\/v10\/\d{1,2}\/\d{1,7}\/\d{1,7}\.png$/.test(req.url)) return false
+          req.headers = { host: req.headers.host, accept: 'image/png' }
+        },
+        rewrite: path => path.slice(4),
+        configure(proxy) {
+          proxy.on('proxyRes', response => {
+            delete response.headers['set-cookie']
+            delete response.headers.location
+            response.headers['x-content-type-options'] = 'nosniff'
+            response.headers['content-security-policy'] = "default-src 'none'; sandbox"
+          })
+        },
+      },
       '/api': { ...base.server.proxy['/api'], target: 'http://' + backend },
       '^/(socket|spectrum)(\\?|$)': { target: 'ws://' + backend, ws: true, changeOrigin: true },
     },
