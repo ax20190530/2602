@@ -19,8 +19,10 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -33,16 +35,10 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * C++ 电台桥接客户端：与 radio_bridge 保持一条长连接，按 NDJSON（每行一条 JSON）收发。
+ * C++ 电台桥接客户端：与一个或多个 radio_bridge 保持长连接，按 NDJSON（每行一条 JSON）收发。
  *
- * <p>桥接端默认监听 127.0.0.1:9100，协议如下：</p>
- * <ul>
- *   <li>{@code {"type":"status","id":1}} → {@code status}</li>
- *   <li>{@code {"type":"txData","id":2,"text":"..."}} 或 {@code "payload":"<base64>"} → {@code txDataResult}</li>
- *   <li>{@code {"type":"voiceStart","id":3,"callId":"c1","sampleRate":8000}} → {@code voiceStarted}</li>
- *   <li>{@code {"type":"voiceFrame","callId":"c1","seq":0,"frame":"<base64 A-law 160B>"}}（无回执）</li>
- *   <li>{@code {"type":"voiceEnd","id":4,"callId":"c1"}} → {@code voiceResult}</li>
- * </ul>
+ * <p>默认第一个节点为主节点（发送端 127.0.0.1:9100），负责 txData、话音下发、附件回传与状态查询；
+ * 其余节点（如接收端 127.0.0.1:9101）只接收其主动上报的 rxData/rxVoiceFile 等事件。</p>
  */
 @Component
 public class RadioBridgeClient {
@@ -55,9 +51,7 @@ public class RadioBridgeClient {
     private final ConcurrentHashMap<String, RxVoiceSession> rxVoiceSessions = new ConcurrentHashMap<>();
     /** 话音 callId → 发送方 A 的 WebSocket 会话 ID：C++ 回环广播时排除 A 自己 */
     private final ConcurrentHashMap<String, String> voiceOrigins = new ConcurrentHashMap<>();
-    private final Object writeLock = new Object();
     private final AtomicLong requestId = new AtomicLong(0);
-    private final ConcurrentHashMap<Long, CompletableFuture<JsonNode>> pending = new ConcurrentHashMap<>();
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread thread = new Thread(r, "radio-bridge-scheduler");
         thread.setDaemon(true);
@@ -70,11 +64,9 @@ public class RadioBridgeClient {
         relayListener = listener;
     }
 
-    private volatile Socket socket;
-    private volatile BufferedWriter writer;
-    private volatile boolean connected = false;
+    private final List<BridgeConnection> connections = new ArrayList<>();
+    private volatile BridgeConnection primary;
     private volatile boolean running = true;
-    private volatile String lastConnectError;
 
     public RadioBridgeClient(RadioBridgeProperties properties, SocketSessionRegistry registry) {
         this.properties = properties;
@@ -87,16 +79,70 @@ public class RadioBridgeClient {
             log.info("电台桥接未启用（radio.bridge.enabled=false），/radio/data 与真实电台话音下发将不可用");
             return;
         }
-        scheduler.scheduleWithFixedDelay(this::maintainConnection, 0,
-                Math.max(500, properties.getReconnectIntervalMs()), TimeUnit.MILLISECONDS);
-        log.info("电台桥接客户端已启动，目标 {}:{}", properties.getHost(), properties.getPort());
+        List<RadioBridgeProperties.Node> nodes = resolveNodes();
+        for (RadioBridgeProperties.Node node : nodes) {
+            BridgeConnection connection = new BridgeConnection(node.getName(), node.getHost(), node.getPort());
+            connections.add(connection);
+            if (primary == null) {
+                primary = connection;
+            }
+        }
+        if (connections.isEmpty()) {
+            log.warn("电台桥接未配置任何有效节点，/radio/data 与真实电台话音下发将不可用");
+            return;
+        }
+        for (final BridgeConnection connection : connections) {
+            scheduler.scheduleWithFixedDelay(connection::maintainConnection, 0,
+                    Math.max(500, properties.getReconnectIntervalMs()), TimeUnit.MILLISECONDS);
+        }
+        if (connections.size() == 1) {
+            BridgeConnection only = connections.get(0);
+            log.info("电台桥接客户端已启动，目标 [{}] {}:{}", only.name, only.host, only.port);
+        } else {
+            StringBuilder targets = new StringBuilder();
+            for (BridgeConnection connection : connections) {
+                if (targets.length() > 0) {
+                    targets.append(", ");
+                }
+                targets.append(connection.name).append('=').append(connection.host).append(':').append(connection.port);
+            }
+            log.info("电台桥接客户端已启动，共 {} 个节点：{}（主节点 [{}]）",
+                    connections.size(), targets, primary.name);
+        }
     }
 
     @PreDestroy
     public void stop() {
         running = false;
         scheduler.shutdownNow();
-        closeQuietly("服务关闭");
+        for (BridgeConnection connection : connections) {
+            connection.closeQuietly("服务关闭");
+        }
+    }
+
+    private List<RadioBridgeProperties.Node> resolveNodes() {
+        List<RadioBridgeProperties.Node> result = new ArrayList<>();
+        if (properties.getNodes() != null && !properties.getNodes().isEmpty()) {
+            for (RadioBridgeProperties.Node node : properties.getNodes()) {
+                if (node == null || !StringUtils.hasText(node.getHost()) || node.getPort() <= 0) {
+                    continue;
+                }
+                RadioBridgeProperties.Node copy = new RadioBridgeProperties.Node();
+                copy.setName(StringUtils.hasText(node.getName())
+                        ? node.getName().trim() : ("node-" + (result.size() + 1)));
+                copy.setHost(node.getHost().trim());
+                copy.setPort(node.getPort());
+                result.add(copy);
+            }
+        }
+        if (result.isEmpty()) {
+            RadioBridgeProperties.Node legacy = new RadioBridgeProperties.Node();
+            legacy.setName("primary");
+            legacy.setHost(properties.getHost());
+            legacy.setPort(properties.getPort());
+            result.add(legacy);
+        }
+        return result;
     }
 
     public boolean isEnabled() {
@@ -104,23 +150,40 @@ public class RadioBridgeClient {
     }
 
     public boolean isConnected() {
-        Socket current = socket;
-        return connected && current != null && current.isConnected() && !current.isClosed();
+        BridgeConnection current = primary;
+        return current != null && current.isConnected();
     }
 
     public String getHost() {
-        return properties.getHost();
+        BridgeConnection current = primary;
+        return current != null ? current.host : properties.getHost();
     }
 
     public int getPort() {
-        return properties.getPort();
+        BridgeConnection current = primary;
+        return current != null ? current.port : properties.getPort();
     }
 
-    /** 查询桥接状态（含 FPGA 连接、编解码器、话音会话状态） */
+    /** 返回所有桥接节点的连接概况，供 /radio/status 展示 */
+    public List<Map<String, Object>> getNodesStatus() {
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (BridgeConnection connection : connections) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("name", connection.name);
+            item.put("host", connection.host);
+            item.put("port", connection.port);
+            item.put("connected", connection.isConnected());
+            item.put("primary", connection == primary);
+            result.add(item);
+        }
+        return result;
+    }
+
+    /** 查询主桥接状态（含 FPGA 连接、编解码器、话音会话状态） */
     public JsonNode queryStatus() throws IOException {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("type", "status");
-        return request(body);
+        return requirePrimary().request(body);
     }
 
     /**
@@ -134,7 +197,7 @@ public class RadioBridgeClient {
         } else {
             body.put("text", text);
         }
-        return request(body);
+        return requirePrimary().request(body);
     }
 
     /** 记录一次话音发送的源 WebSocket 会话，供 C++ 回环广播时排除回声 */
@@ -156,7 +219,7 @@ public class RadioBridgeClient {
         body.put("relay", "group");
         body.put("callId", callId);
         body.put("sampleRate", sampleRate);
-        return requestAsync(body);
+        return requestPrimaryAsync(body);
     }
 
     /**
@@ -165,7 +228,8 @@ public class RadioBridgeClient {
      * @return 是否已写入桥接连接
      */
     public boolean sendVoiceFrame(String callId, int seq, String frameBase64) {
-        if (!properties.isEnabled() || !isConnected()) {
+        BridgeConnection current = primary;
+        if (!properties.isEnabled() || current == null || !current.isConnected()) {
             return false;
         }
         Map<String, Object> body = new LinkedHashMap<>();
@@ -175,7 +239,7 @@ public class RadioBridgeClient {
         body.put("seq", seq);
         body.put("frame", frameBase64);
         try {
-            writeLine(body);
+            current.writeLine(body);
             return true;
         } catch (IOException e) {
             log.debug("话音帧写入桥接失败: {}", e.getMessage());
@@ -191,7 +255,7 @@ public class RadioBridgeClient {
         body.put("type", "voiceFile");
         body.put("fileName", fileName);
         body.put("payload", base64Payload);
-        return request(body);
+        return requirePrimary().request(body);
     }
 
     public CompletableFuture<JsonNode> endVoice(String callId) {
@@ -199,19 +263,20 @@ public class RadioBridgeClient {
         body.put("type", "voiceEnd");
         body.put("relay", "group");
         body.put("callId", callId);
-        return requestAsync(body);
+        return requestPrimaryAsync(body);
     }
 
     /** 只有同一任务、同一序号且逐字节一致的 C++ 回传数据可以落盘。 */
     public byte[] relayAttachment(String transfer, int seq, byte[] bytes, boolean last) throws IOException {
-        if (!isConnected()) throw new IOException("C++ 未连接");
+        BridgeConnection current = requirePrimary();
+        if (!current.isConnected()) throw new IOException("C++ 未连接");
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("type", "attachmentChunk");
         body.put("transfer", transfer);
         body.put("seq", seq);
         body.put("last", last ? 1 : 0);
         body.put("data", java.util.Base64.getEncoder().encodeToString(bytes));
-        JsonNode reply = request(body);
+        JsonNode reply = current.request(body);
         if (!"attachmentResult".equals(reply.path("type").asText())
                 || !transfer.equals(reply.path("transfer").asText()) || seq != reply.path("seq").asInt(-1))
             throw new IOException("附件分片回执不匹配");
@@ -220,146 +285,27 @@ public class RadioBridgeClient {
         return returned;
     }
 
-    private void maintainConnection() {
-        if (!running || !properties.isEnabled() || isConnected()) {
-            return;
+    private BridgeConnection requirePrimary() throws IOException {
+        BridgeConnection current = primary;
+        if (current == null) {
+            throw new IOException("电台桥接未配置");
         }
-        try {
-            ensureConnected();
-        } catch (IOException e) {
-            String message = e.getMessage();
-            if (message == null || !message.equals(lastConnectError)) {
-                lastConnectError = message;
-                log.warn("电台桥接未连接 {}:{}（{}），将每 {} ms 自动重试",
-                        properties.getHost(), properties.getPort(), message,
-                        properties.getReconnectIntervalMs());
-            }
-        }
+        return current;
     }
 
-    private void ensureConnected() throws IOException {
+    private CompletableFuture<JsonNode> requestPrimaryAsync(Map<String, Object> body) {
         if (!properties.isEnabled()) {
-            throw new IOException("电台桥接未启用（radio.bridge.enabled=false）");
+            CompletableFuture<JsonNode> future = new CompletableFuture<>();
+            future.completeExceptionally(new IOException("电台桥接未启用（radio.bridge.enabled=false）"));
+            return future;
         }
-        if (isConnected()) {
-            return;
+        BridgeConnection current = primary;
+        if (current == null) {
+            CompletableFuture<JsonNode> future = new CompletableFuture<>();
+            future.completeExceptionally(new IOException("电台桥接未配置"));
+            return future;
         }
-        synchronized (this) {
-            if (isConnected()) {
-                return;
-            }
-            connectInternal();
-        }
-    }
-
-    private void connectInternal() throws IOException {
-        Socket newSocket = new Socket();
-        try {
-            newSocket.connect(new InetSocketAddress(properties.getHost(), properties.getPort()),
-                    Math.max(100, properties.getConnectTimeoutMs()));
-            newSocket.setTcpNoDelay(true);
-            newSocket.setKeepAlive(true);
-
-            BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(newSocket.getInputStream(), StandardCharsets.UTF_8));
-            BufferedWriter newWriter = new BufferedWriter(
-                    new OutputStreamWriter(newSocket.getOutputStream(), StandardCharsets.UTF_8));
-
-            synchronized (writeLock) {
-                this.socket = newSocket;
-                this.writer = newWriter;
-            }
-            connected = true;
-            lastConnectError = null;
-
-            Thread readerThread = new Thread(() -> readLoop(newSocket, reader), "radio-bridge-reader");
-            readerThread.setDaemon(true);
-            readerThread.start();
-            log.info("已连接电台桥接 {}:{}", properties.getHost(), properties.getPort());
-        } catch (IOException e) {
-            try {
-                newSocket.close();
-            } catch (IOException ignored) {
-                // ignore
-            }
-            throw e;
-        }
-    }
-
-    private void readLoop(Socket source, BufferedReader reader) {
-        try {
-            String line;
-            while (running && (line = reader.readLine()) != null) {
-                if (!line.trim().isEmpty()) {
-                    handleLine(line);
-                }
-            }
-        } catch (IOException e) {
-            if (running && socket == source) {
-                log.warn("电台桥接连接中断: {}", e.getMessage());
-            }
-        } finally {
-            if (socket == source) {
-                closeQuietly("电台桥接连接已断开");
-            }
-        }
-    }
-
-    private synchronized void closeQuietly(String reason) {
-        Socket current = this.socket;
-        connected = false;
-        this.socket = null;
-        synchronized (writeLock) {
-            this.writer = null;
-        }
-        if (current != null) {
-            try {
-                current.close();
-            } catch (IOException ignored) {
-                // ignore
-            }
-        }
-        if (!pending.isEmpty()) {
-            IOException error = new IOException(reason);
-            for (Map.Entry<Long, CompletableFuture<JsonNode>> entry : pending.entrySet()) {
-                CompletableFuture<JsonNode> future = pending.remove(entry.getKey());
-                if (future != null) {
-                    future.completeExceptionally(error);
-                }
-            }
-        }
-    }
-
-    private void handleLine(String line) {
-        JsonNode node;
-        try {
-            node = objectMapper.readTree(line);
-        } catch (Exception e) {
-            log.warn("电台桥接返回了无法解析的报文: {}", line);
-            return;
-        }
-        String type = node.path("type").asText("");
-        long id = node.path("id").asLong(0);
-        if (id > 0) {
-            CompletableFuture<JsonNode> future = pending.remove(id);
-            if (future != null) {
-                if ("error".equals(type)) {
-                    future.completeExceptionally(new IOException(
-                            node.path("message").asText("电台桥接返回错误")));
-                } else {
-                    future.complete(node);
-                }
-                return;
-            }
-        }
-        if (handleAsyncEvent(type, node)) {
-            return;
-        }
-        if ("error".equals(type)) {
-            log.debug("电台桥接异步错误: {}", node.path("message").asText(""));
-        } else {
-            log.debug("电台桥接异步消息: {}", line);
-        }
+        return current.requestAsync(body);
     }
 
     /** 处理桥接端主动上报的接收事件：C++/FPGA → 后台 → 前端 WebSocket */
@@ -564,68 +510,236 @@ public class RadioBridgeClient {
         }
     }
 
-    private JsonNode request(Map<String, Object> body) throws IOException {
-        long timeoutMs = Math.max(200, properties.getRequestTimeoutMs());
-        try {
-            return requestAsync(body).get(timeoutMs + 1000L, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IOException("电台桥接请求被中断", e);
-        } catch (TimeoutException e) {
-            throw new IOException("电台桥接响应超时（" + timeoutMs + "ms）");
-        } catch (ExecutionException e) {
-            Throwable cause = e.getCause();
-            if (cause instanceof IOException) {
-                throw (IOException) cause;
-            }
-            throw new IOException(cause != null && cause.getMessage() != null
-                    ? cause.getMessage() : "电台桥接调用失败", cause);
-        }
-    }
+    /**
+     * 单个桥接节点连接：维护自己的 socket、写锁、请求 id 与待响应表。
+     */
+    private final class BridgeConnection {
+        private final String name;
+        private final String host;
+        private final int port;
+        private final Object writeLock = new Object();
+        private final AtomicLong requestId = new AtomicLong(0);
+        private final ConcurrentHashMap<Long, CompletableFuture<JsonNode>> pending = new ConcurrentHashMap<>();
+        private volatile Socket socket;
+        private volatile BufferedWriter writer;
+        private volatile boolean connected = false;
+        private volatile String lastConnectError;
 
-    private CompletableFuture<JsonNode> requestAsync(Map<String, Object> body) {
-        CompletableFuture<JsonNode> future = new CompletableFuture<>();
-        if (!properties.isEnabled()) {
-            future.completeExceptionally(new IOException("电台桥接未启用（radio.bridge.enabled=false）"));
+        private BridgeConnection(String name, String host, int port) {
+            this.name = name;
+            this.host = host;
+            this.port = port;
+        }
+
+        private boolean isConnected() {
+            Socket current = socket;
+            return connected && current != null && current.isConnected() && !current.isClosed();
+        }
+
+        private void maintainConnection() {
+            if (!running || !properties.isEnabled() || isConnected()) {
+                return;
+            }
+            try {
+                ensureConnected();
+            } catch (IOException e) {
+                String message = e.getMessage();
+                if (message == null || !message.equals(lastConnectError)) {
+                    lastConnectError = message;
+                    log.warn("电台桥接节点[{}]未连接 {}:{}（{}），将每 {} ms 自动重试",
+                            name, host, port, message, properties.getReconnectIntervalMs());
+                }
+            }
+        }
+
+        private void ensureConnected() throws IOException {
+            if (!properties.isEnabled()) {
+                throw new IOException("电台桥接未启用（radio.bridge.enabled=false）");
+            }
+            if (isConnected()) {
+                return;
+            }
+            synchronized (this) {
+                if (isConnected()) {
+                    return;
+                }
+                connectInternal();
+            }
+        }
+
+        private void connectInternal() throws IOException {
+            Socket newSocket = new Socket();
+            try {
+                newSocket.connect(new InetSocketAddress(host, port),
+                        Math.max(100, properties.getConnectTimeoutMs()));
+                newSocket.setTcpNoDelay(true);
+                newSocket.setKeepAlive(true);
+
+                BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(newSocket.getInputStream(), StandardCharsets.UTF_8));
+                BufferedWriter newWriter = new BufferedWriter(
+                        new OutputStreamWriter(newSocket.getOutputStream(), StandardCharsets.UTF_8));
+
+                synchronized (writeLock) {
+                    this.socket = newSocket;
+                    this.writer = newWriter;
+                }
+                connected = true;
+                lastConnectError = null;
+
+                Thread readerThread = new Thread(() -> readLoop(newSocket, reader), "radio-bridge-reader-" + name);
+                readerThread.setDaemon(true);
+                readerThread.start();
+                log.info("已连接电台桥接节点[{}] {}:{}", name, host, port);
+            } catch (IOException e) {
+                try {
+                    newSocket.close();
+                } catch (IOException ignored) {
+                    // ignore
+                }
+                throw e;
+            }
+        }
+
+        private void readLoop(Socket source, BufferedReader reader) {
+            try {
+                String line;
+                while (running && (line = reader.readLine()) != null) {
+                    if (!line.trim().isEmpty()) {
+                        handleLine(line);
+                    }
+                }
+            } catch (IOException e) {
+                if (running && socket == source) {
+                    log.warn("电台桥接节点[{}]连接中断: {}", name, e.getMessage());
+                }
+            } finally {
+                if (socket == source) {
+                    closeQuietly("电台桥接节点[" + name + "]连接已断开");
+                }
+            }
+        }
+
+        private synchronized void closeQuietly(String reason) {
+            Socket current = this.socket;
+            connected = false;
+            this.socket = null;
+            synchronized (writeLock) {
+                this.writer = null;
+            }
+            if (current != null) {
+                try {
+                    current.close();
+                } catch (IOException ignored) {
+                    // ignore
+                }
+            }
+            if (!pending.isEmpty()) {
+                IOException error = new IOException(reason);
+                for (Map.Entry<Long, CompletableFuture<JsonNode>> entry : pending.entrySet()) {
+                    CompletableFuture<JsonNode> future = pending.remove(entry.getKey());
+                    if (future != null) {
+                        future.completeExceptionally(error);
+                    }
+                }
+            }
+        }
+
+        private void handleLine(String line) {
+            JsonNode node;
+            try {
+                node = objectMapper.readTree(line);
+            } catch (Exception e) {
+                log.warn("电台桥接节点[{}]返回了无法解析的报文: {}", name, line);
+                return;
+            }
+            String type = node.path("type").asText("");
+            long id = node.path("id").asLong(0);
+            if (id > 0) {
+                CompletableFuture<JsonNode> future = pending.remove(id);
+                if (future != null) {
+                    if ("error".equals(type)) {
+                        future.completeExceptionally(new IOException(
+                                node.path("message").asText("电台桥接返回错误")));
+                    } else {
+                        future.complete(node);
+                    }
+                    return;
+                }
+            }
+            if (handleAsyncEvent(type, node)) {
+                return;
+            }
+            if ("error".equals(type)) {
+                log.debug("电台桥接节点[{}]异步错误: {}", name, node.path("message").asText(""));
+            } else {
+                log.debug("电台桥接节点[{}]异步消息: {}", name, line);
+            }
+        }
+
+        private JsonNode request(Map<String, Object> body) throws IOException {
+            long timeoutMs = Math.max(200, properties.getRequestTimeoutMs());
+            try {
+                return requestAsync(body).get(timeoutMs + 1000L, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("电台桥接请求被中断", e);
+            } catch (TimeoutException e) {
+                throw new IOException("电台桥接响应超时（" + timeoutMs + "ms）");
+            } catch (ExecutionException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof IOException) {
+                    throw (IOException) cause;
+                }
+                throw new IOException(cause != null && cause.getMessage() != null
+                        ? cause.getMessage() : "电台桥接调用失败", cause);
+            }
+        }
+
+        private CompletableFuture<JsonNode> requestAsync(Map<String, Object> body) {
+            CompletableFuture<JsonNode> future = new CompletableFuture<>();
+            if (!properties.isEnabled()) {
+                future.completeExceptionally(new IOException("电台桥接未启用（radio.bridge.enabled=false）"));
+                return future;
+            }
+            long timeoutMs = Math.max(200, properties.getRequestTimeoutMs());
+            long id = requestId.incrementAndGet();
+            Map<String, Object> envelope = new LinkedHashMap<>(body);
+            envelope.put("id", id);
+            pending.put(id, future);
+            try {
+                if (!"group".equals(body.get("relay"))) ensureConnected();
+                writeLine(envelope);
+            } catch (IOException e) {
+                pending.remove(id);
+                future.completeExceptionally(e);
+                return future;
+            }
+            ScheduledFuture<?> timeoutTask = scheduler.schedule(() -> {
+                if (pending.remove(id, future)) {
+                    future.completeExceptionally(new IOException("电台桥接响应超时（" + timeoutMs + "ms）"));
+                }
+            }, timeoutMs, TimeUnit.MILLISECONDS);
+            future.whenComplete((result, error) -> timeoutTask.cancel(false));
             return future;
         }
-        long timeoutMs = Math.max(200, properties.getRequestTimeoutMs());
-        long id = requestId.incrementAndGet();
-        Map<String, Object> envelope = new LinkedHashMap<>(body);
-        envelope.put("id", id);
-        pending.put(id, future);
-        try {
-            if (!"group".equals(body.get("relay"))) ensureConnected();
-            writeLine(envelope);
-        } catch (IOException e) {
-            pending.remove(id);
-            future.completeExceptionally(e);
-            return future;
-        }
-        ScheduledFuture<?> timeoutTask = scheduler.schedule(() -> {
-            if (pending.remove(id, future)) {
-                future.completeExceptionally(new IOException("电台桥接响应超时（" + timeoutMs + "ms）"));
-            }
-        }, timeoutMs, TimeUnit.MILLISECONDS);
-        future.whenComplete((result, error) -> timeoutTask.cancel(false));
-        return future;
-    }
 
-    private void writeLine(Map<String, Object> payload) throws IOException {
-        String json;
-        try {
-            json = objectMapper.writeValueAsString(payload);
-        } catch (Exception e) {
-            throw new IOException("电台桥接报文序列化失败", e);
-        }
-        synchronized (writeLock) {
-            BufferedWriter current = this.writer;
-            if (!connected || current == null) {
-                throw new IOException("电台桥接服务未连接");
+        private void writeLine(Map<String, Object> payload) throws IOException {
+            String json;
+            try {
+                json = objectMapper.writeValueAsString(payload);
+            } catch (Exception e) {
+                throw new IOException("电台桥接报文序列化失败", e);
             }
-            current.write(json);
-            current.write('\n');
-            current.flush();
+            synchronized (writeLock) {
+                BufferedWriter current = this.writer;
+                if (!connected || current == null) {
+                    throw new IOException("电台桥接服务未连接");
+                }
+                current.write(json);
+                current.write('\n');
+                current.flush();
+            }
         }
     }
 }

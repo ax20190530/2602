@@ -54,6 +54,14 @@ radio:
     enabled: ${RADIO_BRIDGE_ENABLED:true}
     host: ${RADIO_BRIDGE_HOST:127.0.0.1}
     port: ${RADIO_BRIDGE_PORT:9100}
+    # 多桥接节点：第一个节点为主节点（发送/话音/附件/状态默认走它），其余节点只接收其主动上报事件
+    nodes:
+      - name: send
+        host: ${RADIO_BRIDGE_HOST:127.0.0.1}
+        port: ${RADIO_BRIDGE_PORT:9100}
+      - name: recv
+        host: ${RADIO_BRIDGE_RECV_HOST:127.0.0.1}
+        port: ${RADIO_BRIDGE_RECV_PORT:9101}
     connect-timeout-ms: ${RADIO_BRIDGE_CONNECT_TIMEOUT_MS:1500}
     request-timeout-ms: ${RADIO_BRIDGE_REQUEST_TIMEOUT_MS:10000}
     reconnect-interval-ms: ${RADIO_BRIDGE_RECONNECT_INTERVAL_MS:3000}

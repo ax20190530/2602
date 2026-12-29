@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sincgars.console.common.api.R;
 import com.sincgars.console.common.api.ResultCode;
 import com.sincgars.console.module.radio.bridge.RadioBridgeClient;
-import com.sincgars.console.module.radio.bridge.RadioBridgeProperties;
 import com.sincgars.console.module.radio.dto.RadioDataRequest;
 import com.sincgars.console.module.radio.dto.RadioDataResult;
 import com.sincgars.console.module.radio.dto.RadioVoiceFileRequest;
@@ -38,12 +37,10 @@ public class RadioBridgeController {
     private static final Logger log = LoggerFactory.getLogger(RadioBridgeController.class);
 
     private final RadioBridgeClient radioBridge;
-    private final RadioBridgeProperties properties;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    public RadioBridgeController(RadioBridgeClient radioBridge, RadioBridgeProperties properties) {
+    public RadioBridgeController(RadioBridgeClient radioBridge) {
         this.radioBridge = radioBridge;
-        this.properties = properties;
     }
 
     @Operation(summary = "下发电台业务数据",
@@ -112,8 +109,9 @@ public class RadioBridgeController {
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("enabled", radioBridge.isEnabled());
         data.put("connected", radioBridge.isConnected());
-        data.put("host", properties.getHost());
-        data.put("port", properties.getPort());
+        data.put("host", radioBridge.getHost());
+        data.put("port", radioBridge.getPort());
+        data.put("nodes", radioBridge.getNodesStatus());
         if (radioBridge.isEnabled()) {
             try {
                 JsonNode response = radioBridge.queryStatus();
