@@ -55,10 +55,10 @@
                     </el-form-item>
                     <el-form-item label="信道">
                         <el-radio-group v-model="editForm.activeChannel" size="small">
-                            <el-radio-button v-for="i in 7" :key="i" :label="`${i}`" :value="`${i}`" />
+                            <el-radio-button v-for="i in [0,1,2,3,4,5,6,7]" :key="i" :label="`${i}`" :value="`${i}`" />
                         </el-radio-group>
                     </el-form-item>
-                    <el-form-item label="网络ID"> <el-input v-model="editForm.networkId" placeholder="请输入网络ID (如: 0)"
+                    <el-form-item label="网络ID"> <el-input v-model="editForm.networkId" placeholder="0–999"
                             size="small" style="width: 200px;" /></el-form-item>
                 </el-form>
             </div>
@@ -106,7 +106,7 @@ function syncFormFromStore() {
     const wf = store.configData.waveform || '数据模式-定频-密文'
     const parts = wf.split('-')
     if (parts.length === 3) {
-        editForm.waveBase = parts[0]
+        editForm.waveBase = ({ SDM: '数据模式', EDM: '增强型数据模式' })[parts[0]] || parts[0]
         editForm.waveFreq = parts[1]
         editForm.waveEnc = parts[2]
     }
@@ -158,7 +158,7 @@ const handleSave = async () => {
         activeChannel: editForm.activeChannel,
         networkId: editForm.networkId
     }
-    if (!/^[0-9]{1,16}$/.test(patch.networkId.trim())) return ElMessage.warning("网络ID须为1至16位数字")
+    if (!/^[0-9]{1,3}$/.test(patch.networkId.trim())) return ElMessage.warning("网络 ID 须为 0–999 的数字")
 
     try {
         await store.saveWorkConfig(patch)

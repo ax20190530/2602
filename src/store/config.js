@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { reactive, ref } from "vue";
-import { buildRadioSocketUrl, resolveRuntimeHost } from "@/api/config";
+import { buildRadioSocketUrl } from "@/api/config";
 import { socket } from "@/utils/socket";
 import dayjs from "dayjs";
 import {
@@ -26,7 +26,7 @@ function toConfigData(raw = {}) {
     version: VERSION_TEXT[raw.radioVersion] || "出口版",
     fskWidth: FSK_TEXT[raw.fskDeviationKhz] || "±5K",
     networkMode: JOIN_MODE_TEXT[raw.joinMode] || "迟网",
-    activeChannel: raw.channel ? String(raw.channel) : "1",
+    activeChannel: String(raw.channel ?? 1),
   };
 }
 
@@ -41,7 +41,7 @@ function toWorkPayload(data = {}) {
     radioVersion: data.version === "本土版" ? "domestic" : "export",
     fskDeviationKhz: String(data.fskWidth).includes("10") ? 10 : 5,
     joinMode: data.networkMode === "在网" ? "in_network" : "late",
-    channel: Number(data.activeChannel) || 1,
+    channel: Number(data.activeChannel ?? 1),
   };
 }
 
@@ -151,12 +151,6 @@ export const useConfigStore = defineStore("config", () => {
           socket.connect(buildRadioSocketUrl());
           socket.on("message", handleRealTimeData);
           socket.on("system_error", handleSystemError);
-          // 地图全局地址服务路径
-          const mapHost = resolveRuntimeHost(res.mapAddressIp || window.location.hostname);
-          window.apiConfig = {
-            mapUrlV: `http://${mapHost}:7050/v10`,
-            mapUrlS: `http://${mapHost}:7050/s10`,
-          };
           resolve();
           // 防止内存泄漏
           socket.off("realTimeData", handleRealTimeData);

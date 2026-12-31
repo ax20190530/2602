@@ -18,6 +18,7 @@ import java.io.OutputStreamWriter;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import com.sincgars.console.module.device.RadioConfigCodes;
 import com.sincgars.console.module.device.entity.WorkConfig;
 import com.sincgars.console.common.exception.BusinessException;
 import java.util.function.Consumer;
@@ -99,8 +100,16 @@ public class RadioBridgeClient {
         cmd.put("fskDeviationKhz", work.getFskDeviationKhz());
         cmd.put("joinMode", work.getJoinMode());
         cmd.put("channel", work.getChannel());
+        // 设备编码仅随下发请求发送，保留原业务字段用于独立核对。
+        Map<String,Object> command = new LinkedHashMap<>(cmd);
+        try {
+            command.putAll(RadioConfigCodes.encode(work));
+        } catch (BusinessException invalid) {
+            reason = invalid.getMessage();
+            return;
+        }
         for (BridgeConnection c : connections) {
-            c.requestAsync(cmd).whenCompleteAsync((v, err) -> {
+            c.requestAsync(command).whenCompleteAsync((v, err) -> {
                 synchronized (RadioBridgeClient.this) {
                     if (epoch.get() != revision) return;
                     if (err == null && matchesReadback(cmd, c.name, v)) {

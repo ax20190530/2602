@@ -37,7 +37,7 @@ public class WorkConfig extends BaseEntity {
     @Schema(description = "入网模式", example = "auto")
     private String joinMode;
 
-    /** 信道 1-6 */
-    @Schema(description = "信道号，范围 1-6", example = "1")
+    /** 信道 0-7 */
+    @Schema(description = "信道号，范围 0-7", example = "1")
     private Integer channel;
 }

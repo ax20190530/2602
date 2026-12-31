@@ -1,5 +1,8 @@
-#pragma once
+#ifndef SINCGARS_STATION_JSON_H
+#define SINCGARS_STATION_JSON_H
 #include <string>
+#include "config.h"
+#include "DataTran.h"
 
 static std::string JsonGetString(const std::string& line, const std::string& key)
 {
@@ -78,3 +81,4 @@ static std::string JsonEscape(const std::string& text)
     }
     return out;
 }
+#endif

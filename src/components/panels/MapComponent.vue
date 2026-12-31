@@ -193,6 +193,7 @@ import { useCallStatus } from '@/composables/useCallStatus.js'
 import { useComposerBridge } from '@/composables/useComposerBridge.js'
 import { useMapFocus } from '@/composables/useMapFocus.js'
 import { useRadioHighlight } from '@/composables/useRadioHighlight.js'
+import { apiConfig } from '@/api/config'
 
 const { callStatus } = useCallStatus()
 const { mentionRadio } = useComposerBridge()
@@ -286,18 +287,14 @@ const selectedRadio = ref(null)
 const isMapFullscreen = ref(false)
 const onlineRadioCount = computed(() => props.radioStations.filter(radio => radio.status === 'online').length)
 const offlineRadioCount = computed(() => props.radioStations.filter(radio => radio.status !== 'online').length)
-// ===== 底图来源（代码层面切换）=====
-// 'online'：使用线上公共瓦片；'local'：使用内网瓦片服务
-// HTTPS 控制台由 A 机代理内网瓦片，HTTP 保留原来的图源选择。
+// ===== 底图来源（读取 public/config/web.json）=====
+// mapMode: 'online' 使用 mapOnlineUrl；'local' 使用 mapIntranetUrl
+// HTTPS 控制台由 A 机代理内网瓦片（/map/v10），避免混合内容拦截。
 const useMapProxy = window.location.protocol === 'https:'
-const MAP_SOURCE = useMapProxy ? 'local' : 'online'
-const DEFAULT_ONLINE_MAP_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
-// 内网瓦片地址兜底：优先读取 public/config/web.json 的 mapUrlV
-const DEFAULT_INTRANET_MAP_URL = `http://${window.location.hostname}:7050/v10`
-const mapMode = ref(MAP_SOURCE)
-const onlineMapUrl = ref(localStorage.getItem('network-online-map-url') || DEFAULT_ONLINE_MAP_URL)
-const onlineMapUrlDraft = ref(onlineMapUrl.value)
-const showSourceSettings = ref(false)
+// 当前底图模式与两套瓦片地址，来源均为 main.js 挂载前加载的 apiConfig
+const mapMode = ref(apiConfig.mapMode === 'local' ? 'local' : 'online')
+const onlineMapUrl = ref(apiConfig.mapOnlineUrl)
+const intranetMapUrl = ref(apiConfig.mapIntranetUrl)
 const isDrawing = ref(false)
 const vectorSource = ref(null)
 const vectorLayer = ref(null)
@@ -1517,55 +1514,50 @@ function handleFullscreenChange() {
 }
 
 // ========== 地图服务切换 ==========
+/**
+ * 把 web.json 中的瓦片地址规范化为 OpenLayers XYZ 模板：
+ * 已包含 {z} 占位符时原样使用，否则自动追加 /{z}/{x}/{y}.png
+ */
+function buildTileUrl(url) {
+    const base = String(url || '').trim().replace(/\/+$/, '')
+    if (!base) return ''
+    return /\{z\}/.test(base) ? base : `${base}/{z}/{x}/{y}.png`
+}
+
+/**
+ * 创建底图瓦片源
+ * @param {'online'|'local'} mode online=线上地图，local=内网地图
+ */
 function createTileSource(mode = mapMode.value) {
     const isOnline = mode === 'online'
-    const localBase = useMapProxy ? '/map/v10' : (window.apiConfig?.mapUrlV || DEFAULT_INTRANET_MAP_URL)
+    // HTTPS 页面无法直接加载 http 内网瓦片，由同源 /map/v10 代理
+    const tileUrl = isOnline
+        ? buildTileUrl(onlineMapUrl.value)
+        : (useMapProxy ? '/map/v10/{z}/{x}/{y}.png' : buildTileUrl(intranetMapUrl.value))
     return new XYZ({
-        url: isOnline
-            ? onlineMapUrl.value
-            : `${localBase}/{z}/{x}/{y}.png`,
+        url: tileUrl,
         // attributions: isOnline ? '© OpenStreetMap contributors' : '',
         maxZoom: 19,
         // crossOrigin: 'anonymous',
     })
 }
 
+/**
+ * 切换当前底图来源并替换瓦片源
+ * 默认模式由 web.json 的 mapMode 决定，运行期切换时调用此方法
+ */
 function setMapMode(mode) {
     if (!['online', 'local'].includes(mode)) return
-    if (mode === 'local' && !useMapProxy && !window.apiConfig?.mapUrlV) {
-        ElMessage.warning('本机地图服务尚未就绪，请稍后重试')
+    if (mode === 'local' && !useMapProxy && !intranetMapUrl.value) {
+        ElMessage.warning('内网地图地址未配置，请检查 public/config/web.json')
+        return
+    }
+    if (mode === 'online' && !onlineMapUrl.value) {
+        ElMessage.warning('线上地图地址未配置，请检查 public/config/web.json')
         return
     }
     mapMode.value = mode
-    localStorage.setItem('network-map-mode', mode)
     if (baseTileLayer) baseTileLayer.setSource(createTileSource(mode))
-    showSourceSettings.value = false
-}
-
-function isValidOnlineMapUrl(value) {
-    if (!/\{z\}.*\{x\}.*\{y\}/.test(value)) return false
-    try {
-        const url = new URL(value)
-        return ['http:', 'https:'].includes(url.protocol)
-    } catch {
-        return false
-    }
-}
-
-function saveOnlineMapUrl() {
-    const value = onlineMapUrlDraft.value.trim()
-    if (!isValidOnlineMapUrl(value)) {
-        ElMessage.error('请输入包含 {z}、{x}、{y} 的有效 HTTP(S) 瓦片地址')
-        return
-    }
-    onlineMapUrl.value = value
-    localStorage.setItem('network-online-map-url', value)
-    setMapMode('online')
-    ElMessage.success('在线地图地址已更新')
-}
-
-function resetOnlineMapUrl() {
-    onlineMapUrlDraft.value = DEFAULT_ONLINE_MAP_URL
 }
 
 // ========== 初始化地图 ==========
@@ -2289,25 +2281,10 @@ function togglePickTool() {
     mapToolsRef.value?.togglePick()
 }
 
-// 内网底图地址依赖 /config/web.json 加载完成，避免初始化时拿到空地址
-function waitForApiConfig(timeout = 5000) {
-    if (window.apiConfig?.mapUrlV) return Promise.resolve()
-    return new Promise((resolve) => {
-        const start = Date.now()
-        const timer = setInterval(() => {
-            if (window.apiConfig?.mapUrlV || Date.now() - start >= timeout) {
-                clearInterval(timer)
-                resolve()
-            }
-        }, 100)
-    })
-}
-
 onMounted(() => {
     document.addEventListener('fullscreenchange', handleFullscreenChange)
-    nextTick(async () => {
-        // 内网底图依赖 /config/web.json 下发地址；线上模式无需等待
-        if (MAP_SOURCE === 'local' && !useMapProxy) await waitForApiConfig()
+    nextTick(() => {
+        // 运行期配置已在 main.js 挂载前由 /config/web.json 加载完成
         initMap()
     })
 })

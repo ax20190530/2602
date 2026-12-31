@@ -110,7 +110,7 @@ CREATE TABLE IF NOT EXISTS `work_config`
     `radio_version`       VARCHAR(16)          DEFAULT NULL COMMENT '电台版本',
     `fsk_deviation_khz`   TINYINT              DEFAULT NULL COMMENT 'FSK 频偏（kHz）',
     `join_mode`           VARCHAR(16)          DEFAULT NULL COMMENT '入网模式',
-    `channel`             TINYINT              DEFAULT NULL COMMENT '信道 1-6',
+    `channel`             TINYINT              DEFAULT NULL COMMENT '信道 0-7',
     `created_at`          DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
     `updated_at`          DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
     `deleted`             TINYINT     NOT NULL DEFAULT 0 COMMENT '逻辑删除：0 正常 / 1 已删除',

@@ -31,6 +31,7 @@ int main(int argc, char** argv) { return lab::run(argc, argv, true); }
 #include <sstream>
 #include <optional>
 #include <cctype>
+#include "StationConfigWrite.h"
 #include "DataTran.h"
 #include "Config.h"
 #include <cctype>
@@ -68,14 +69,27 @@ static constexpr uint8_t BRIDGE_END_DATA[20] =
     0x55, 0x55, 0xAA, 0x55, 0xAA
 };
 
-template <typename T>
-static T MinValue(T a, T b)
+static int MinInt(int a, int b)
 {
     return a < b ? a : b;
 }
 
-template <typename T>
-static T MaxValue(T a, T b)
+static int MaxInt(int a, int b)
+{
+    return a > b ? a : b;
+}
+
+static size_t MinSize(size_t a, size_t b)
+{
+    return a < b ? a : b;
+}
+
+static float MinFloat(float a, float b)
+{
+    return a < b ? a : b;
+}
+
+static float MaxFloat(float a, float b)
 {
     return a > b ? a : b;
 }
@@ -88,13 +102,13 @@ static uint8_t AlawEncodeSample(int16_t pcm)
 {
     const int value = static_cast<int>(pcm);
     const int sign = value < 0 ? 0x80 : 0;
-    const int mag = MinValue(32767, std::abs(value));
+    const int mag = MinInt(32767, std::abs(value));
     int exponent;
     int mantissa;
     if (mag < 0x100)
     {
         exponent = 0;
-        mantissa = MinValue(15, MaxValue(0, (mag - 8 + 8) / 16));
+        mantissa = MinInt(15, MaxInt(0, (mag - 8 + 8) / 16));
     }
     else
     {
@@ -106,7 +120,7 @@ static uint8_t AlawEncodeSample(int16_t pcm)
         const int scaled = exponent == 1
             ? mag
             : (mag + (1 << (exponent - 2))) >> (exponent - 1);
-        mantissa = MinValue(15, MaxValue(0, (scaled - 264 + 8) / 16));
+        mantissa = MinInt(15, MaxInt(0, (scaled - 264 + 8) / 16));
     }
     return static_cast<uint8_t>(((sign | (exponent << 4) | mantissa) ^ 0x55) & 0xFF);
 }
@@ -249,7 +263,7 @@ static bool ConvertWavToPcm16(const std::string& raw, ConvertedWav& result,
             reinterpret_cast<const uint8_t*>(raw.data() + offset + 4));
         const size_t payloadOffset = offset + 8;
         const size_t available = raw.size() - payloadOffset;
-        const size_t effectiveSize = MinValue<size_t>(chunkSize, available);
+        const size_t effectiveSize = MinSize(chunkSize, available);
 
         if (raw.compare(offset, 4, "fmt ") == 0)
         {
@@ -350,7 +364,7 @@ static bool ConvertWavToPcm16(const std::string& raw, ConvertedWav& result,
             float sample = 0.0f;
             std::memcpy(&sample, data + i, 4);
             if (!std::isfinite(sample)) sample = 0.0f;
-            sample = MaxValue(-1.0f, MinValue(1.0f, sample));
+            sample = MaxFloat(-1.0f, MinFloat(1.0f, sample));
             appendSample(static_cast<int16_t>(sample * 32767.0f));
         }
     }
@@ -1396,17 +1410,24 @@ public:
         m_fpga.Connect();
     }
 
-    StationConfig Configure(const StationConfig& cfg)
+    int Configure(const StationRadioConfig& cfg, const StationConfig& requested)
     {
         if (!IsFpgaConnected()) throw std::runtime_error("FPGA disconnected");
         std::lock_guard<std::mutex> op(m_operationMutex);
         if (m_bridgeVoiceActive) throw std::runtime_error("TX busy");
         std::lock_guard<std::mutex> lock(m_algorithmMutex);
         m_active = {};
-        auto actual = ApplyStationSettings(cfg, true, ASIP::InitTx, true);
-        if (!IsFpgaConnected()) throw std::runtime_error("FPGA disconnected");
-        m_active = actual;
-        return actual;
+        StationRadioConfig local = cfg;
+        int rc;
+        {
+            STATION_CONFIG_LOCK();
+            rc = ASIP::SaveConfig(&local, 1);
+        }
+        if (rc == ASIP_SAVE_CONFIG_OK && IsFpgaConnected())
+        {
+            m_active = requested;
+        }
+        return rc;
     }
 
     bool IsFpgaConnected() const
@@ -1463,7 +1484,12 @@ public:
         {
             std::lock_guard<std::mutex> algLock(m_algorithmMutex);
             if (m_active.mode != "data") throw std::runtime_error("TX mode not verified");
-            ApplyStationSettings(m_active, true, ASIP::InitTx, false);
+            int initRc;
+            {
+                STATION_CONFIG_LOCK();
+                initRc = ASIP::InitTx();
+            }
+            if (initRc != ASIP_INIT_OK) throw std::runtime_error("InitTx failed: " + std::to_string(initRc));
         }
 
         const size_t startFrames = m_totalFramesSent;
@@ -1539,7 +1565,12 @@ public:
         {
             std::lock_guard<std::mutex> algLock(m_algorithmMutex);
             if (m_active.mode != "voice") throw std::runtime_error("TX mode not verified");
-            ApplyStationSettings(m_active, true, ASIP::InitTx, false);
+            int initRc;
+            {
+                STATION_CONFIG_LOCK();
+                initRc = ASIP::InitTx();
+            }
+            if (initRc != ASIP_INIT_OK) throw std::runtime_error("InitTx failed: " + std::to_string(initRc));
         }
 
         m_bridgeVoiceCallId = callId;
@@ -2997,10 +3028,29 @@ private:
                 m_mode.clear();
                 m_radioCode.clear();
                 if (id < 1) throw std::runtime_error("invalid configuration id");
-                const StationConfig cfg = m_tx.Configure(StationConfig::parse(line));
-                m_mode = cfg.mode;
-                m_radioCode = cfg.networkId;
-                SendLine(conn, cfg.ack(id,"send"));
+                const StationConfig requested = StationConfig::parse(line);
+                const StationRadioConfig cfg = ParseRadioConfig(line, requested);
+                RADIO_LOG_INFO("[config][send] SetRadioConfig id=%lld rev=%lld ChannelIndex=%u Waveform=0x%02X "
+                               "Dataformat=0x%02X Rate=0x%02X Version=0x%02X FskWidth=0x%02X NetMode=0x%02X Netid=%u",
+                               id, requested.revision, unsigned(cfg.ChannelIndex), unsigned(cfg.Waveform),
+                               unsigned(cfg.Dataformat), unsigned(cfg.Rate), unsigned(cfg.Version),
+                               unsigned(cfg.FskWidth), unsigned(cfg.NetMode), unsigned(cfg.Netid));
+                const int rc = m_tx.Configure(cfg, requested);
+                RADIO_LOG_INFO("[config][send] ASIP::SaveConfig Configflag=1 id=%lld rev=%lld rc=%d",
+                               id, requested.revision, rc);
+                if (rc != ASIP_SAVE_CONFIG_OK)
+                {
+                    ReplyError(conn, id, "SaveConfig failed rc=" + std::to_string(rc));
+                    return;
+                }
+                if (!m_tx.IsFpgaConnected())
+                {
+                    ReplyError(conn, id, "FPGA disconnected");
+                    return;
+                }
+                m_mode = requested.mode;
+                m_radioCode = requested.networkId;
+                SendLine(conn, requested.ack(id, "send"));
                 return;
             }
 
@@ -3022,20 +3072,48 @@ private:
                 std::vector<uint8_t> payload;
                 const std::string base64 = JsonGetString(line, "payload");
                 const std::string text = JsonGetString(line, "text");
+                const char* source = "unknown";
                 if (!base64.empty())
                 {
                     payload = Base64Decode(base64);
+                    source = "payload";
                 }
                 else if (!text.empty())
                 {
                     payload.assign(text.begin(), text.end());
+                    source = "text";
                 }
                 else
                 {
                     throw std::runtime_error("txData requires payload(base64) or text");
                 }
 
+                const size_t logLimit = 256;
+                const size_t logBytes = payload.size() < logLimit ? payload.size() : logLimit;
+                std::string hexLog;
+                hexLog.reserve(logBytes * 3 + 16);
+                std::string textLog;
+                textLog.reserve(logBytes + 16);
+                for (size_t i = 0; i < logBytes; ++i)
+                {
+                    char byteBuf[4];
+                    snprintf(byteBuf, sizeof(byteBuf), i == 0 ? "%02X" : " %02X",
+                             static_cast<unsigned int>(payload[i]));
+                    hexLog += byteBuf;
+                    const unsigned char ch = payload[i];
+                    textLog.push_back((ch >= 0x20 && ch <= 0x7E) ? static_cast<char>(ch) : '.');
+                }
+                if (payload.size() > logLimit)
+                {
+                    hexLog += " ...(truncated)";
+                    textLog += "...(truncated)";
+                }
+                RADIO_LOG_INFO("[data][send] txData id=%lld source=%s bytes=%zu hex=%s text=%s",
+                               id, source, payload.size(), hexLog.c_str(), textLog.c_str());
+
                 const auto result = m_tx.SendData(payload);
+                RADIO_LOG_INFO("[data][send] txDataResult id=%lld bytes=%zu frames=%zu",
+                               id, result.bytes, result.frames);
                 std::ostringstream out;
                 out << "{\"type\":\"txDataResult\",\"id\":" << id
                     << ",\"ok\":true,\"bytes\":" << result.bytes
@@ -3127,6 +3205,10 @@ private:
                 m_voiceActive = false;
                 m_tx.AbortVoice();
             }
+            if (type == "configure") {
+                RADIO_LOG_ERROR("[config][send] failed id=%lld revision=%lld reason=%s",
+                                id, JsonGetInt(line, "revision", -1), error.what());
+            }
             ReplyError(conn, id, error.what());
         }
     }
@@ -3166,6 +3248,7 @@ int main(int argc, char* argv[])
 {
     RadioLog::Init("send.log");
     RADIO_LOG_INFO("main_send starting");
+    RADIO_LOG_INFO("[config][send] waiting for SetRadioConfig requests");
 
     //SaveConfig();
 

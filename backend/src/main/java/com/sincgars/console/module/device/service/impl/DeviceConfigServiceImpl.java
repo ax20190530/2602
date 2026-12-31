@@ -3,6 +3,7 @@ package com.sincgars.console.module.device.service.impl;
 import com.sincgars.console.module.device.dto.NetworkConfigRequest;
 import com.sincgars.console.module.device.dto.WorkConfigRequest;
 import com.sincgars.console.module.device.entity.NetworkConfig;
+import com.sincgars.console.module.device.RadioConfigCodes;
 import com.sincgars.console.module.device.entity.WorkConfig;
 import com.sincgars.console.module.device.mapper.NetworkConfigMapper;
 import com.sincgars.console.module.device.mapper.WorkConfigMapper;
@@ -33,7 +34,7 @@ public class DeviceConfigServiceImpl implements DeviceConfigService {
             config = new WorkConfig();
             config.setId(CONFIG_ID);
             config.setNetworkId("0");
-            config.setWaveform("SINCGARS");
+            config.setWaveform("数据模式-定频-密文");
             config.setMessageMode("voice");
             config.setRateBps(16000);
             config.setRadioVersion("domestic");
@@ -63,6 +64,7 @@ public class DeviceConfigServiceImpl implements DeviceConfigService {
         config.setFskDeviationKhz(request.getFskDeviationKhz());
         config.setJoinMode(request.getJoinMode());
         config.setChannel(request.getChannel());
+        RadioConfigCodes.encode(config);
         if (insert) {
             workConfigMapper.insert(config);
         } else {

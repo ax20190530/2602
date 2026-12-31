@@ -38,7 +38,7 @@ VALUES (101, '01', '电台1', 'R-0637-A', 'online', '192.168.1.101', 'NET-001', 
 -- 工作配置
 INSERT IGNORE INTO `work_config` (`id`, `waveform`, `message_mode`, `rate_bps`, `radio_version`,
                                   `fsk_deviation_khz`, `join_mode`, `channel`, `created_at`, `updated_at`, `deleted`)
-VALUES (1, 'SINCGARS', 'voice', 16000, 'domestic', 5, 'in_network', 1, NOW(3), NOW(3), 0);
+VALUES (1, '数据模式-定频-密文', 'voice', 16000, 'domestic', 5, 'in_network', 1, NOW(3), NOW(3), 0);
 
 -- 网络配置
 INSERT IGNORE INTO `network_config` (`id`, `ip`, `netmask`, `gateway`, `mac`, `created_at`, `updated_at`, `deleted`)

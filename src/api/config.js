@@ -6,6 +6,11 @@
  *
  * 迁入内网时只需要修改 public/config/web.json 里的 apiBaseUrl：
  *   { "apiBaseUrl": "http://192.168.1.10:8080" }
+ *
+ * 地图底图地址与模式也在 public/config/web.json 中配置（JSON 不支持注释）：
+ *   "mapMode": "online" | "local"      // online=线上底图，local=内网底图
+ *   "mapOnlineUrl": "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+ *   "mapIntranetUrl": "http://192.168.1.252:7050/v10"
  */
 
 const ENV = (typeof import.meta !== 'undefined' && import.meta.env) ? import.meta.env : {}
@@ -19,6 +24,20 @@ export const DEFAULT_API_CONFIG = {
   apiKey: ENV.VITE_API_KEY || '',
   /** 单次请求超时（毫秒） */
   apiTimeout: Number(ENV.VITE_API_TIMEOUT) || 8000,
+  /** 地图底图：online=线上地址，local=内网地址 */
+  mapMode: normalizeMapMode(ENV.VITE_MAP_MODE) || 'online',
+  /** 线上瓦片地址 */
+  mapOnlineUrl: ENV.VITE_MAP_ONLINE_URL || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+  /** 内网瓦片服务地址（不含 /{z}/{x}/{y}.png 时自动拼接） */
+  mapIntranetUrl: ENV.VITE_MAP_INTRANET_URL || 'http://192.168.1.252:7050/v10',
+}
+
+/** 归一化地图底图模式：兼容 online/public/线上 与 local/intranet/内网 */
+export function normalizeMapMode(value) {
+  const mode = String(value == null ? '' : value).trim().toLowerCase()
+  if (['local', 'intranet', '内网', 'offline'].includes(mode)) return 'local'
+  if (['online', 'public', '线上', '外网'].includes(mode)) return 'online'
+  return ''
 }
 
 export const apiConfig = { ...DEFAULT_API_CONFIG }
@@ -58,6 +77,21 @@ export function applyRuntimeConfig(raw = {}) {
 
   const timeout = Number(raw.apiTimeout || raw.timeout)
   if (Number.isFinite(timeout) && timeout > 0) apiConfig.apiTimeout = timeout
+
+  // 地图底图地址与模式：优先读取 web.json 的新字段，兼容旧字段 mapUrlV / mapAddressIp
+  // 旧字段仅在新字段缺失时兜底，避免覆盖 web.json 中显式配置的内网地址
+  if (!raw.mapIntranetUrl && raw.mapUrlV) apiConfig.mapIntranetUrl = String(raw.mapUrlV)
+  if (!raw.mapIntranetUrl && raw.mapAddressIp && typeof window !== 'undefined') {
+    // 兼容旧配置：由 mapAddressIp 推导内网瓦片根地址（默认 7050/v10）
+    const mapHost = resolveRuntimeHost(raw.mapAddressIp)
+    apiConfig.mapIntranetUrl = `http://${mapHost}:7050/v10`
+  }
+  // 去掉末尾斜杠，后续由地图组件统一拼接 /{z}/{x}/{y}.png
+  if (raw.mapIntranetUrl) apiConfig.mapIntranetUrl = String(raw.mapIntranetUrl).replace(/\/+$/, '')
+  if (raw.mapOnlineUrl) apiConfig.mapOnlineUrl = String(raw.mapOnlineUrl).trim()
+  // 支持 online / local 及 intranet、内网等别名，非法值保持默认
+  const mapMode = normalizeMapMode(raw.mapMode)
+  if (mapMode) apiConfig.mapMode = mapMode
 
   return apiConfig
 }

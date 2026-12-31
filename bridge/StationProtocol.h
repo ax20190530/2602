@@ -1,9 +1,12 @@
-#pragma once
+#ifndef SINCGARS_STATION_PROTOCOL_H
+#define SINCGARS_STATION_PROTOCOL_H
 #include <string>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
 #include <cstdint>
+#include "config.h"
+#include "DataTran.h"
 #include "StationJson.h"
 
 struct StationConfig {
@@ -18,10 +21,10 @@ struct StationConfig {
             JsonGetInt(line,"rateBps",-1), JsonGetInt(line,"fskDeviationKhz",-1),
             JsonGetInt(line,"channel",-1)
         };
-        if (cfg.networkId.empty() || cfg.networkId.size()>16 ||
+        if (cfg.networkId.empty() || cfg.networkId.size()>3 ||
             cfg.networkId.find_first_not_of("0123456789") != std::string::npos ||
             (cfg.mode!="data" && cfg.mode!="voice") || cfg.revision<1 ||
-            cfg.channel<1 || cfg.channel>6 || cfg.waveform.empty() ||
+            cfg.channel<0 || cfg.channel>7 || cfg.waveform.empty() ||
             cfg.radioVersion.empty() || cfg.joinMode.empty() ||
             cfg.rateBps<0 || cfg.rateBps>100000000 ||
             cfg.fskDeviationKhz<0 || cfg.fskDeviationKhz>100)
@@ -76,22 +79,11 @@ public:
 };
 #endif
 
-template<class Init, class Read>
-StationConfig InitializeVerified(const StationConfig& expected, Init init, Read read) {
-    int result = init();
-    if (result != 0) throw std::runtime_error("ASIP init failed: " + std::to_string(result));
-    StationConfig actual = read();
-    expected.verify(actual);
-    actual.revision = expected.revision; // request metadata, never an SDK parameter
-    return actual;
-}
-
-template<class Init>
-StationConfig ApplyStationSettings(const StationConfig& cfg, bool tx, Init init, bool write) {
+/* Site calls are made directly at the call points in Radio_send/Radio_recv. */
 #ifdef _WIN32
-    StationConfigLock lock;
+#define STATION_CONFIG_LOCK() StationConfigLock stationConfigLock
+#else
+#define STATION_CONFIG_LOCK() ((void)0)
 #endif
-    if (write) WriteStationSettings(cfg, tx);
-    return InitializeVerified(cfg, init, [tx] { return ReadStationSettings(tx); });
-}
 
+#endif

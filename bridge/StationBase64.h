@@ -1,9 +1,12 @@
-#pragma once
+#ifndef SINCGARS_STATION_BASE64_H
+#define SINCGARS_STATION_BASE64_H
 #include <algorithm>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "config.h"
+#include "DataTran.h"
 static const std::string& Base64Chars()
 {
     static const std::string chars =
@@ -74,3 +77,4 @@ static std::vector<uint8_t> Base64Decode(const std::string& text)
     return out;
 }
 
+#endif

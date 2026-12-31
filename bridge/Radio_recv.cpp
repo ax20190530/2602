@@ -32,6 +32,7 @@ int main(int argc, char** argv) { return lab::run(argc, argv, false); }
 #include <filesystem>
 #include <sstream>
 #include <cmath>
+#include "StationConfigWrite.h"
 #include "DataTran.h"
 #include "Config.h"
 
@@ -48,14 +49,27 @@ using namespace ASIP;
 
 static constexpr int ALAW_FRAME_BYTES = 160;          // 20ms @ 8k/8bit
 
-template <typename T>
-static T MinValue(T a, T b)
+static int MinInt(int a, int b)
 {
     return a < b ? a : b;
 }
 
-template <typename T>
-static T MaxValue(T a, T b)
+static int MaxInt(int a, int b)
+{
+    return a > b ? a : b;
+}
+
+static size_t MinSize(size_t a, size_t b)
+{
+    return a < b ? a : b;
+}
+
+static float MinFloat(float a, float b)
+{
+    return a < b ? a : b;
+}
+
+static float MaxFloat(float a, float b)
 {
     return a > b ? a : b;
 }
@@ -68,13 +82,13 @@ static uint8_t AlawEncodeSample(int16_t pcm)
 {
     const int value = static_cast<int>(pcm);
     const int sign = value < 0 ? 0x80 : 0;
-    const int mag = MinValue(32767, std::abs(value));
+    const int mag = MinInt(32767, std::abs(value));
     int exponent;
     int mantissa;
     if (mag < 0x100)
     {
         exponent = 0;
-        mantissa = MinValue(15, MaxValue(0, (mag - 8 + 8) / 16));
+        mantissa = MinInt(15, MaxInt(0, (mag - 8 + 8) / 16));
     }
     else
     {
@@ -86,7 +100,7 @@ static uint8_t AlawEncodeSample(int16_t pcm)
         const int scaled = exponent == 1
             ? mag
             : (mag + (1 << (exponent - 2))) >> (exponent - 1);
-        mantissa = MinValue(15, MaxValue(0, (scaled - 264 + 8) / 16));
+        mantissa = MinInt(15, MaxInt(0, (scaled - 264 + 8) / 16));
     }
     return static_cast<uint8_t>(((sign | (exponent << 4) | mantissa) ^ 0x55) & 0xFF);
 }
@@ -229,7 +243,7 @@ static bool ConvertWavToPcm16(const std::string& raw, ConvertedWav& result,
             reinterpret_cast<const uint8_t*>(raw.data() + offset + 4));
         const size_t payloadOffset = offset + 8;
         const size_t available = raw.size() - payloadOffset;
-        const size_t effectiveSize = MinValue<size_t>(chunkSize, available);
+        const size_t effectiveSize = MinSize(chunkSize, available);
 
         if (raw.compare(offset, 4, "fmt ") == 0)
         {
@@ -330,7 +344,7 @@ static bool ConvertWavToPcm16(const std::string& raw, ConvertedWav& result,
             float sample = 0.0f;
             std::memcpy(&sample, data + i, 4);
             if (!std::isfinite(sample)) sample = 0.0f;
-            sample = MaxValue(-1.0f, MinValue(1.0f, sample));
+            sample = MaxFloat(-1.0f, MinFloat(1.0f, sample));
             appendSample(static_cast<int16_t>(sample * 32767.0f));
         }
     }
@@ -1275,11 +1289,12 @@ class BridgeServer;
 #include "StationProtocol.h"
 
 // CVSD decoder output: big-endian PCM16. Preserve split samples across drain calls.
+typedef void (*VoiceFrameEmitFn)(const uint8_t* frame, void* context);
+
 class VoiceFrames {
     std::vector<uint8_t> remaining;
 public:
-    template<class Emit>
-    void append(const uint8_t* pcm, size_t size, Emit emit) {
+    void append(const uint8_t* pcm, size_t size, VoiceFrameEmitFn emit, void* context) {
         remaining.insert(remaining.end(),pcm,pcm+size);
         size_t i=0;
         for (; i+320<=remaining.size(); i+=320) {
@@ -1288,15 +1303,14 @@ public:
                 unsigned sample = (remaining[i+2*k]<<8) | remaining[i+2*k+1];
                 frame[k]=AlawEncodeSample(static_cast<int16_t>(sample));
             }
-            emit(frame);
+            emit(frame, context);
         }
         remaining.erase(remaining.begin(),remaining.begin()+i);
     }
-    template<class Emit>
-    void finish(Emit emit) {
+    void finish(VoiceFrameEmitFn emit, void* context) {
         if (remaining.size()>=2) {
             uint8_t silence[320]={};
-            append(silence,320-remaining.size(),emit);
+            append(silence,320-remaining.size(),emit,context);
         }
         remaining.clear();
     }
@@ -1392,8 +1406,7 @@ public:
         return !IsStopped() && m_active.revision > 0 && IsFpgaConnected();
     }
 
-    template<class Confirm>
-    void Configure(const StationConfig& cfg, Confirm confirm)
+    int Configure(const StationRadioConfig& cfg, const StationConfig& requested)
     {
         std::lock_guard<std::mutex> guard(m_cycleMutex);
         if (IsStopped() || !IsFpgaConnected()) throw std::runtime_error("FPGA disconnected");
@@ -1406,11 +1419,17 @@ public:
         m_rxCall.clear();
         m_decodedPayload.clear();
         ClearBusinessTracking();
-        auto actual = ApplyStationSettings(cfg, false, ASIP::InitRx, true);
-        if (IsStopped() || !IsFpgaConnected()) throw std::runtime_error("FPGA disconnected");
-        m_voiceMode.store(actual.mode=="voice");
-        m_active = actual;
-        confirm(m_active);
+        StationRadioConfig local = cfg;
+        int rc;
+        {
+            STATION_CONFIG_LOCK();
+            rc = ASIP::SaveConfig(&local, 1);
+        }
+        if (rc == ASIP_SAVE_CONFIG_OK && !IsStopped() && IsFpgaConnected())
+        {
+            m_active = requested;
+        }
+        return rc;
     }
 
     bool IsFpgaConnected() const
@@ -1442,14 +1461,17 @@ private:
 
     int InitRx()
     {
-        try {
-            ApplyStationSettings(m_active, false, ASIP::InitRx, false);
-            return 0;
-        } catch (...) {
+        int rc;
+        {
+            STATION_CONFIG_LOCK();
+            rc = ASIP::InitRx();
+        }
+        if (rc != ASIP_INIT_OK) {
             m_active = {};
             Publish("{\"type\":\"configurationLost\",\"role\":\"recv\"}");
-            throw;
+            throw std::runtime_error("InitRx failed: " + std::to_string(rc));
         }
+        return rc;
     }
 
     RxFreqOut GetSearchFrequency()
@@ -2395,9 +2417,14 @@ private:
                 ",\"frame\":\"" + Base64Encode(frame,160) + "\"}");
     }
 
+    static void EmitVoiceFrameCallback(const uint8_t* frame, void* context)
+    {
+        static_cast<Receiver*>(context)->EmitVoiceFrame(frame);
+    }
+
     void FinalizeReceivedPayload()
     {
-        m_audio.finish([this](const uint8_t* f) { EmitVoiceFrame(f); });
+        m_audio.finish(EmitVoiceFrameCallback, this);
         if (!m_rxCall.empty()) {
             Publish("{\"type\":\"rxVoiceEnd\",\"callId\":\"" + m_rxCall +
                     "\",\"frames\":" + std::to_string(m_rxSeq) + "}");
@@ -2455,7 +2482,7 @@ private:
                 m_decodedPayload.insert(m_decodedPayload.end(),output.begin(),output.begin()+outputLength);
                 continue;
             }
-            m_audio.append(output.data(),outputLength,[this](const uint8_t* f) { EmitVoiceFrame(f); });
+            m_audio.append(output.data(),outputLength,EmitVoiceFrameCallback,this);
             if (!g_voiceOutputPath.empty()) {
                 for (int i=0; i+1<outputLength; i+=2) {
                     m_voicePcm.push_back(output[i+1]);
@@ -2927,11 +2954,29 @@ private:
                 m_mode.clear();
                 m_radioCode.clear();
                 if (id < 1) throw std::runtime_error("invalid configuration id");
-                m_rx.Configure(StationConfig::parse(line), [&](const StationConfig& cfg) {
-                    m_mode = cfg.mode;
-                    m_radioCode = cfg.networkId;
-                    SendLine(conn, cfg.ack(id,"recv"));
-                });
+                const StationConfig requested = StationConfig::parse(line);
+                const StationRadioConfig cfg = ParseRadioConfig(line, requested);
+                RADIO_LOG_INFO("[config][recv] SetRadioConfig id=%lld rev=%lld ChannelIndex=%u Waveform=0x%02X "
+                               "Dataformat=0x%02X Rate=0x%02X Version=0x%02X FskWidth=0x%02X NetMode=0x%02X Netid=%u",
+                               id, requested.revision, unsigned(cfg.ChannelIndex), unsigned(cfg.Waveform),
+                               unsigned(cfg.Dataformat), unsigned(cfg.Rate), unsigned(cfg.Version),
+                               unsigned(cfg.FskWidth), unsigned(cfg.NetMode), unsigned(cfg.Netid));
+                const int rc = m_rx.Configure(cfg, requested);
+                RADIO_LOG_INFO("[config][recv] ASIP::SaveConfig Configflag=1 id=%lld rev=%lld rc=%d",
+                               id, requested.revision, rc);
+                if (rc != ASIP_SAVE_CONFIG_OK)
+                {
+                    ReplyError(conn, id, "SaveConfig failed rc=" + std::to_string(rc));
+                    return;
+                }
+                if (!m_rx.IsConfigured())
+                {
+                    ReplyError(conn, id, "FPGA disconnected");
+                    return;
+                }
+                m_mode = requested.mode;
+                m_radioCode = requested.networkId;
+                SendLine(conn, requested.ack(id, "recv"));
                 return;
             }
 
@@ -2953,6 +2998,10 @@ private:
         }
         catch (const std::exception& error)
         {
+            if (type == "configure") {
+                RADIO_LOG_ERROR("[config][recv] failed id=%lld revision=%lld reason=%s",
+                                id, JsonGetInt(line, "revision", -1), error.what());
+            }
             ReplyError(conn, id, error.what());
         }
     }
@@ -2990,6 +3039,7 @@ int main(int argc, char* argv[])
 {
     RadioLog::Init("recv.log");
     RADIO_LOG_INFO("main_recv starting");
+    RADIO_LOG_INFO("[config][recv] waiting for SetRadioConfig requests");
 
     std::string fpgaIp = DEFAULT_FPGA_IP;
     uint16_t fpgaPort = DEFAULT_FPGA_PORT;

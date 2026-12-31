@@ -1,4 +1,7 @@
-#pragma once
+#ifndef SINCGARS_STATION_WIRE_H
+#define SINCGARS_STATION_WIRE_H
+#include "config.h"
+#include "DataTran.h"
 #include "StationProtocol.h"
 #include <zlib.h>
 
@@ -53,8 +56,8 @@ inline UserSetConfig unpack(const Bytes& b) {
     Reader r{b};
     UserSetConfig c{r.text(),r.text(),r.text(),r.text(),r.text(),r.integer(),r.integer(),r.integer()};
     if(r.i!=b.size() || (c.mode!="data" && c.mode!="voice") || c.networkId.empty() ||
-       c.networkId.size()>16 || c.networkId.find_first_not_of("0123456789")!=std::string::npos ||
-       c.channel<1 || c.channel>6 || c.rateBps>100000000 || c.fskDeviationKhz>100 ||
+       c.networkId.size()>3 || c.networkId.find_first_not_of("0123456789")!=std::string::npos ||
+       c.channel<0 || c.channel>7 || c.rateBps>100000000 || c.fskDeviationKhz>100 ||
        c.waveform.empty() || c.radioVersion.empty() || c.joinMode.empty())
         throw std::runtime_error("invalid device parameters");
     return c;
@@ -82,3 +85,4 @@ inline Frame decode(const Bytes& b) {
     return f;
 }
 }
+#endif
